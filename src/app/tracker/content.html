@@ -503,7 +503,9 @@ function entryMatchesChangeTypeFilter(e){
   return state.changeTypeFilter.some(v => v === 'partial_status' ? e.status === 'partial' : (e.changeTypes||[]).includes(v));
 }
 
-const ALL_ID = 'all-projects';
+const ALL_ID = 'all-projects';      // "ΟΛΑ ΤΑ ΕΡΓΑ" — the real projects only
+const EVERY_ID = 'all-everything';  // "ΟΛΑ" — every tab: projects, check tabs and ΑΛΛΟ
+const SCOPE_NAMES = {[ALL_ID]:'ΟΛΑ ΤΑ ΕΡΓΑ', [EVERY_ID]:'ΟΛΑ'};
 // Membership ("νέο μέλος") requests aren't tied to a project. They're stored
 // under this pseudo-project key in state.entries so all the existing
 // per-project load/save/delete/edit machinery works for them unchanged.
@@ -735,7 +737,7 @@ function exportXlsx(target){
     const rows = matching.map(({e, projectId}) =>
       entryToExportRow(e, {project: projName(projectId), withPriority: !status, priority: pmap.get(e.id)}));
     const what = target === 'all-pending' ? 'Εκκρεμότητες' : target === 'all-done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
-    const label = tab ? `${tab.name} - ${what}` : `ΟΛΑ - ${what}`;
+    const label = tab ? `${tab.name} - ${what}` : `${SCOPE_NAMES[scope]} - ${what}`;
     downloadXlsx(`${label}.xlsx`, label, dropEmptyColumns(rows));
   }
   else if(target === 'm-pending' || target === 'm-done' || target === 'm-deleted'){
@@ -873,7 +875,7 @@ function printCurrentPending(){
   } else if(isMultiScope(state.currentProject)){
     const tab = CHECK_TABS.find(t => t.id === state.currentProject);
     const combined = pendingInScope(state.currentProject).map((row,i) => ({e: row.e, priority: i+1, projLabel: (PROJECTS.find(p=>p.id===row.projectId)||{}).name}));
-    printEntryRows(`Εκκρεμότητες — ${tab ? tab.name : 'ΟΛΑ'}`, combined.filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e))));
+    printEntryRows(`Εκκρεμότητες — ${tab ? tab.name : SCOPE_NAMES[state.currentProject]}`, combined.filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e))));
   } else {
     const proj = PROJECTS.find(p=>p.id===state.currentProject);
     const rows = getPendingSorted(state.currentProject).map((e,i) => ({e, priority: i+1, projLabel: proj.name}))
@@ -1917,17 +1919,18 @@ function inProjectList(e){
 
 // Views that span several projects: "Όλα τα έργα" and the special tabs.
 function isMultiScope(id){
-  return id === ALL_ID || CHECK_TABS.some(t => t.id === id);
+  return id === ALL_ID || id === EVERY_ID || CHECK_TABS.some(t => t.id === id);
 }
 
 // Every entry visible in a view, as {e, projectId}.
 function scopeEntries(scopeId){
   const isCheck = CHECK_TABS.some(t => t.id === scopeId);
-  const projs = isMultiScope(scopeId) ? PROJECTS : PROJECTS.filter(p => p.id === scopeId);
+  const projs = scopeId === ALL_ID ? REAL_PROJECTS : (isMultiScope(scopeId) ? PROJECTS : PROJECTS.filter(p => p.id === scopeId));
   const out = [];
   projs.forEach(p => (state.entries[p.id]||[]).forEach(e => {
-    // "ΟΛΑ" shows everything, including entries that live in a check tab.
-    if(isCheck ? checkTabsOf(e).includes(scopeId) : (scopeId === ALL_ID || inProjectList(e))) out.push({e, projectId: p.id});
+    // "ΟΛΑ" shows everything, including entries that live in a check tab or ΑΛΛΟ;
+    // "ΟΛΑ ΤΑ ΕΡΓΑ" only what appears in the project lists.
+    if(isCheck ? checkTabsOf(e).includes(scopeId) : (scopeId === EVERY_ID || inProjectList(e))) out.push({e, projectId: p.id});
   }));
   return out;
 }
@@ -2618,7 +2621,8 @@ function hasActiveModalIn(list){
 }
 
 function renderView(){
-  const isAll = state.currentProject === ALL_ID;
+  const isAll = state.currentProject === ALL_ID || state.currentProject === EVERY_ID;
+  const isEvery = state.currentProject === EVERY_ID;
   const checkTab = CHECK_TABS.find(t => t.id === state.currentProject);
   const isMulti = isAll || !!checkTab;
   const proj = isMulti ? null : PROJECTS.find(p=>p.id===state.currentProject);
@@ -2626,17 +2630,18 @@ function renderView(){
   const loading = isMulti ? null : state.loading[state.currentProject];
   const allLoaded = PROJECTS.every(p => state.entries[p.id] !== undefined);
 
-  const allPendingCount = pendingInScope(ALL_ID).length;
-
-  const allTabStyle = state.currentProject===ALL_ID
-    ? ` style="--tab-c:${TAB_COLORWAYS.all.c}; --tab-soft:${TAB_COLORWAYS.all.soft}; --tab-dark:${TAB_COLORWAYS.all.dark};"`
-    : '';
-  const allTabHtml = `
-      <button class="tab ${state.currentProject===ALL_ID?'active':''}" data-action="switch" data-id="${ALL_ID}"${allTabStyle}>
-        <span class="letter">Ο</span>
-        <span>ΟΛΑ</span>
-        <span class="count ${allPendingCount>0?'has-items':''}">${allPendingCount}</span>
+  const scopeTab = (id, letter) => {
+    const active = state.currentProject === id;
+    const style = active ? ` style="--tab-c:${TAB_COLORWAYS.all.c}; --tab-soft:${TAB_COLORWAYS.all.soft}; --tab-dark:${TAB_COLORWAYS.all.dark};"` : '';
+    const count = allLoaded ? pendingInScope(id).length : null;
+    return `
+      <button class="tab ${active?'active':''}" data-action="switch" data-id="${id}"${style}>
+        <span class="letter">${letter}</span>
+        <span>${SCOPE_NAMES[id]}</span>
+        ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
       </button>`;
+  };
+  const allTabHtml = scopeTab(EVERY_ID, 'Ο') + scopeTab(ALL_ID, 'Σ');
 
   const tabsHtml = allTabHtml + REAL_PROJECTS.map(p=>{
     const list = state.entries[p.id];
@@ -2717,15 +2722,15 @@ function renderView(){
         : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αλλαγή.</div>`);
 
       mainHtml = `
-        <div class="project-title">${checkTab ? esc(checkTab.name) : 'ΟΛΑ'}</div>
+        <div class="project-title">${checkTab ? esc(checkTab.name) : SCOPE_NAMES[state.currentProject]}</div>
         <div class="project-sub">${combinedPending.length} εκκρεμότητ${combinedPending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''} · ${combinedDone.length} ολοκληρωμέν${combinedDone.length===1?'η':'ες'}${combinedDeleted.length ? ` · ${combinedDeleted.length} διαγραμμέν${combinedDeleted.length===1?'η':'ες'}` : ''}</div>
 
-        ${renderViewFilters(checkTab ? 'Αναζήτηση σε αυτή την καρτέλα' : 'Αναζήτηση σε όλες τις καρτέλες')}
+        ${renderViewFilters(checkTab ? 'Αναζήτηση σε αυτή την καρτέλα' : (isEvery ? 'Αναζήτηση σε όλες τις καρτέλες' : 'Αναζήτηση σε όλα τα έργα'))}
 
         <section class="list-section">
           <div class="section-head">
             <h2>Εκκρεμότητες</h2>
-            <span class="muted">${checkTab ? 'παλαιότερη πρώτη, από όλα τα έργα — το έργο φαίνεται σε κάθε αίτημα' : 'παλαιότερη πρώτη, από όλες τις καρτέλες'}</span>
+            <span class="muted">${checkTab ? 'παλαιότερη πρώτη, από όλα τα έργα — το έργο φαίνεται σε κάθε αίτημα' : (isEvery ? 'παλαιότερη πρώτη, από όλες τις καρτέλες — το έργο φαίνεται σε κάθε αίτημα' : 'παλαιότερη πρώτη, από όλα τα έργα')}</span>
             <select id="in-view-sort" style="margin-left:auto;">
               <option value="priority" ${state.viewSort==='priority'?'selected':''}>Ταξινόμηση: Προτεραιότητα</option>
               <option value="alpha" ${state.viewSort==='alpha'?'selected':''}>Ταξινόμηση: Αλφαβητικά (Α-Ω)</option>
