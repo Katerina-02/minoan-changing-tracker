@@ -499,8 +499,16 @@ function supplyTypeLabel(e){
 // 'partial_status' is a special filter value (not a change type) meaning
 // "status is partial" — kept in the same array/checkbox group as the
 // change types so it OR-combines with them the same way.
+// The "Φίλτρο" menu exists only in ΟΛΑ, ΟΛΑ ΤΑ ΕΡΓΑ and the project tabs — not in
+// ΕΛΕΓΧΟΣ ΠΕΡΙΣΣΕΥΜΑΤΟΣ / ΣΥΜΨΗΦΙΣΜΟΥ, ΑΛΛΟ or ΝΕΑ ΜΕΛΗ (a leftover selection is ignored there).
+function typeFilterAvailable(){
+  return state.page === 'view' && !CHECK_TABS.some(t => t.id === state.currentProject) && state.currentProject !== OTHER_ID;
+}
+function typeFilterActive(){
+  return typeFilterAvailable() && state.changeTypeFilter.length > 0;
+}
 function entryMatchesChangeTypeFilter(e){
-  if(!state.changeTypeFilter.length) return true;
+  if(!typeFilterActive()) return true;
   return state.changeTypeFilter.some(v => v === 'partial_status' ? e.status === 'partial' : (e.changeTypes||[]).includes(v));
 }
 
@@ -2692,6 +2700,7 @@ function renderViewFilters(searchLabel){
 // them. Stays open while toggling checkboxes; closes on an outside click
 // or by toggling the button again (see the outside-click handler below).
 function renderChangeTypeFilters(){
+  if(!typeFilterAvailable()) return '';
   const n = state.changeTypeFilter.length;
   return `
     <div class="navbtn-dropdown-wrap changetype-filter-wrap" style="position:relative;">
@@ -2802,7 +2811,7 @@ function renderView(){
       mainHtml = `<div class="empty-state">Φόρτωση…</div>`;
     } else {
       const q = state.viewSearchQuery.trim().toLowerCase();
-      const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.changeTypeFilter.length;
+      const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || typeFilterActive();
       const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
       const combinedPending = pendingInScope(state.currentProject);
@@ -2873,7 +2882,7 @@ function renderView(){
     mainHtml = `<div class="empty-state">Φόρτωση…</div>`;
   } else {
     const q = state.viewSearchQuery.trim().toLowerCase();
-    const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.changeTypeFilter.length;
+    const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || typeFilterActive();
     const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
     const pending = getPendingSorted(state.currentProject);
@@ -2993,14 +3002,6 @@ function renderMembershipView(){
       <div class="project-sub">${pending.length} εκκρεμ${pending.length===1?'ό':'ή'} · ${done.length} ολοκληρωμέν${done.length===1?'ο':'α'}${deleted.length ? ` · ${deleted.length} διαγραμμέν${deleted.length===1?'ο':'α'}` : ''}</div>
 
       ${renderViewFilters('Αναζήτηση σε αιτήματα νέων μελών')}
-
-      <div style="display:flex; gap:18px; flex-wrap:wrap; align-items:center; margin:-8px 0 20px; font-size:13.5px;">
-        <span class="muted">Εμφάνιση μόνο:</span>
-        <label class="checkbox-row"><input type="checkbox" id="mf-vulnerable" ${state.mFilterVulnerable?'checked':''}> Ευάλωτοι καταναλωτές</label>
-        <label class="checkbox-row"><input type="checkbox" id="mf-heating" ${state.mFilterHeating?'checked':''}> Τηλεθέρμανση</label>
-        <label class="checkbox-row"><input type="checkbox" id="mf-arvi" ${state.mFilterArvi?'checked':''}> Άρβη</label>
-        <label class="checkbox-row"><input type="checkbox" id="mf-partial" ${state.mFilterPartial?'checked':''}> Μερική ολοκλήρωση</label>
-      </div>
 
       <section class="list-section">
         <div class="section-head">
