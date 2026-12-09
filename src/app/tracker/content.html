@@ -364,11 +364,12 @@
     background:var(--surface);
   }
   table.contact-table{width:100%; border-collapse:collapse; font-size:13.5px; table-layout:fixed;}
-  .contact-table col.col-lastname{width:16%;}
-  .contact-table col.col-firstname{width:14%;}
-  .contact-table col.col-afm{width:12%;}
-  .contact-table col.col-projects{width:25%;}
-  .contact-table col.col-values{width:33%;}
+  .contact-table col.col-lastname{width:14%;}
+  .contact-table col.col-firstname{width:13%;}
+  .contact-table col.col-afm{width:10%;}
+  .contact-table col.col-supplies{width:14%;}
+  .contact-table col.col-projects{width:21%;}
+  .contact-table col.col-values{width:28%;}
   .contact-table thead th{
     position:sticky; top:0; z-index:1;
     background:var(--bg); color:var(--ink-soft);
@@ -385,7 +386,7 @@
   }
   .contact-table tbody tr:hover td{background:var(--bg);}
   .contact-table .col-lastname{font-weight:600;}
-  .contact-table .col-afm{color:var(--ink-soft); font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .contact-table .col-afm, .contact-table .col-supplies{color:var(--ink-soft); font-variant-numeric:tabular-nums; white-space:nowrap;}
   .contact-table .col-values .value-line{margin-bottom:2px;}
   .contact-table .col-values .value-line:last-child{margin-bottom:0;}
   .contact-table .who{color:var(--ink-soft); font-size:12px;}
@@ -716,16 +717,96 @@ function membershipPendingSorted(){
 }
 
 function contactToExportRow(r){
-  const {last, first} = nameParts(r);
-  const projLabels = (r.projectIds||[]).map(pid => (PROJECTS.find(p=>p.id===pid)||{}).name).filter(Boolean).join(', ');
   const contactsText = (r.contacts||[]).map(c => c.value + (c.personName ? ` (${c.personName})` : '')).join(' | ');
   return {
-    'Επώνυμο': last,
-    'Όνομα': first,
+    'Επώνυμο': r.lastName,
+    'Όνομα': r.firstName,
     'ΑΦΜ': r.afm || '',
-    'Έργα': projLabels,
+    'Παροχές': (r.supplies||[]).join(', '),
+    'Έργα': (r.projectBadges||[]).map(b => b.label).join(', '),
     'Στοιχεία επικοινωνίας': contactsText,
   };
+}
+
+/* ---------- Κατάλογος επικοινωνίας = member database + registered contacts ---------- */
+
+// Maps the project text of the imported list ("Α ΕΡΓΟ (ΜΙΝΩΑ ΕΝΕΡΓΕΙΑΚΗ)") or a project name
+// to a project id; anything else (e.g. "ΑΝΕΝΕΡΓΑ ΜΕΛΗ (…)") stays a plain label.
+function projectIdFromLabel(label){
+  const t = String(label||'').trim().replace(/^A(?=\s)/,'Α').replace(/^B(?=\s)/,'Β');
+  const direct = PROJECTS.find(p => p.id !== OTHER_ID && normStr(p.name) === normStr(t));
+  if(direct) return direct.id;
+  const m = normStr(t).match(/^([ΑΒΓ])\s+ΕΡΓΟ\s*\(ΜΙΝΩΑ\s+(ΕΝΕΡΓΕΙΑΚΗ|ΑΡΟΑΝΙΑ)\)/);
+  if(m){
+    const p = PROJECTS.find(p => p.id !== OTHER_ID && normStr(p.name) === `${m[1]} ΜΙΝΩΑ ${m[2]}`);
+    if(p) return p.id;
+  }
+  return null;
+}
+
+// One record per person (grouped by ΑΦΜ, or by name when there is none):
+// {lastName, firstName, afm, supplies[], projectBadges[{label, color}], contacts[{value, personName}]}
+function catalogueRows(){
+  const people = new Map();
+  const get = (afm, last, first) => {
+    const key = afm ? 'a:' + afm : 'n:' + normStr(last) + '|' + normStr(first);
+    if(!people.has(key)) people.set(key, {key, lastName:last||'', firstName:first||'', afm:afm||'', supplies:new Set(), projectIds:new Set(), labels:new Set(), contacts:[], seen:new Set()});
+    return people.get(key);
+  };
+  const addContact = (p, value, personName) => {
+    const v = String(value||'').trim(); if(!v) return;
+    const tokens = [...contactTokens(v)];
+    if(tokens.length && tokens.every(t => p.seen.has(t))) return;
+    tokens.forEach(t => p.seen.add(t));
+    p.contacts.push({value: v, personName: personName||''});
+  };
+  (state.members||[]).forEach(m => {
+    const p = get(m.afm, m.lastName, m.firstName);
+    if(!p.lastName) p.lastName = m.lastName || '';
+    if(!p.firstName) p.firstName = m.firstName || '';
+    if(m.supplyNumber) p.supplies.add(m.supplyNumber);
+    if(m.projectLabel){
+      const pid = projectIdFromLabel(m.projectLabel);
+      if(pid) p.projectIds.add(pid); else p.labels.add(m.projectLabel);
+    }
+    [...contactTokens([m.phone1, m.phone2, m.email].filter(Boolean).join(' , '))].forEach(t => addContact(p, t, ''));
+  });
+  (state.contacts||[]).forEach(r => {
+    const {last, first} = nameParts(r);
+    const p = get(r.afm, last, first);
+    (r.projectIds||[]).forEach(pid => p.projectIds.add(pid));
+    (r.contacts||[]).forEach(c => addContact(p, c.value, c.personName));
+  });
+  return [...people.values()].map(p => ({
+    key:p.key, lastName:p.lastName, firstName:p.firstName, afm:p.afm,
+    supplies:[...p.supplies].sort(), contacts:p.contacts,
+    projectBadges:[
+      ...[...p.projectIds].map(pid => { const pr = PROJECTS.find(x => x.id === pid); return pr ? {id:pid, label:pr.name, color:pr.color} : null; }).filter(Boolean),
+      ...[...p.labels].map(l => ({id:null, label:l, color:'all'})),
+    ],
+  }));
+}
+
+function filteredCatalogueRows(){
+  const raw = state.contactsSearchQuery.trim();
+  const q = raw.toLowerCase();
+  const qTokens = contactTokens(raw);
+  let rows = catalogueRows();
+  if(q){
+    rows = rows.filter(r =>
+      normStr(r.lastName + ' ' + r.firstName).includes(normStr(raw))
+      || (r.afm && r.afm.includes(raw))
+      || r.supplies.some(sp => sp.includes(raw))
+      || r.contacts.some(c => c.value.toLowerCase().includes(q) || [...qTokens].some(t => contactTokens(c.value).has(t))));
+  }
+  if(state.contactsProjectFilter !== 'all'){
+    rows = rows.filter(r => r.projectBadges.some(b => b.id === state.contactsProjectFilter));
+  }
+  if(state.contactsTypeFilter !== 'all'){
+    rows = rows.filter(r => r.contacts.some(c => contactValueType(c.value) === state.contactsTypeFilter));
+  }
+  rows.sort((a,b)=> a.lastName.localeCompare(b.lastName, 'el') || a.firstName.localeCompare(b.firstName, 'el'));
+  return rows;
 }
 
 function downloadXlsx(filename, sheetName, rows){
@@ -812,22 +893,7 @@ function exportXlsx(target){
     downloadXlsx('Αναζήτηση αιτημάτων.xlsx', 'Αναζήτηση', dropEmptyColumns(rows.map(r => r.row)));
   }
   else if(target === 'contacts'){
-    const cq = state.contactsSearchQuery.trim().toLowerCase();
-    let rows = [...(state.contacts||[])];
-    if(cq){
-      rows = rows.filter(r => fullName(r).toLowerCase().includes(cq) || (r.afm && r.afm.includes(state.contactsSearchQuery.trim())));
-    }
-    if(state.contactsProjectFilter !== 'all'){
-      rows = rows.filter(r => (r.projectIds||[]).includes(state.contactsProjectFilter));
-    }
-    if(state.contactsTypeFilter !== 'all'){
-      rows = rows.filter(r => r.contacts.some(c => contactValueType(c.value) === state.contactsTypeFilter));
-    }
-    rows.sort((a,b)=> {
-      const pa = nameParts(a), pb = nameParts(b);
-      return pa.last.localeCompare(pb.last, 'el') || pa.first.localeCompare(pb.first, 'el');
-    });
-    downloadXlsx('Κατάλογος επικοινωνίας.xlsx', 'Κατάλογος', rows.map(contactToExportRow));
+    downloadXlsx('Κατάλογος επικοινωνίας.xlsx', 'Κατάλογος', filteredCatalogueRows().map(contactToExportRow));
   }
 }
 
@@ -1326,6 +1392,8 @@ async function loadMembers(){
   }catch(err){
     if(state.members === undefined) state.members = null; // null = could not load, checks are skipped
   }
+  // the catalogue and the statistics are built from this list — redraw when it arrives
+  if(state.page === 'contacts' || state.page === 'stats') render();
 }
 
 const normStr = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
@@ -1729,9 +1797,9 @@ function goToPage(page){
   }
   if(page === 'membershipView') loadEntries(MEMBERSHIP_BUCKET);
   if(page === 'search'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); }
-  if(page === 'contacts') loadContacts();
+  if(page === 'contacts'){ loadContacts(); loadMembers(); }
   if(page === 'home') loadMembers(); // pick up rows other people added
-  if(page === 'stats'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); loadContacts(); }
+  if(page === 'stats'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); loadContacts(); loadMembers(); }
   render();
 }
 
@@ -2287,17 +2355,33 @@ function renderStats(){
     if(!oldest || age > oldest.age) oldest = {...x, age};
   });
 
-  const maxProjectPending = Math.max(1, ...PROJECTS.map(p => (state.entries[p.id]||[]).filter(e=>e.status==='pending'||e.status==='partial').length));
-  const projectBars = PROJECTS.map(p => {
-    const count = (state.entries[p.id]||[]).filter(e=>e.status==='pending'||e.status==='partial').length;
-    const cw = TAB_COLORWAYS[p.color];
-    const pct = Math.round((count / maxProjectPending) * 100);
+  // Pending per tab — the same 10 tabs (and colours) as the sidebar, with the same counts.
+  const tabRows = [
+    ...REAL_PROJECTS.map(p => ({name:p.name, color:p.color, count:pendingInScope(p.id).length})),
+    ...CHECK_TABS.map(t => ({name:t.name, color:t.color, count:pendingInScope(t.id).length})),
+    {name:'ΑΛΛΟ', color:'r9', count:pendingInScope(OTHER_ID).length},
+    {name:'ΝΕΑ ΜΕΛΗ', color:'r10', count:getPendingSorted(MEMBERSHIP_BUCKET).length},
+  ];
+  const maxTabPending = Math.max(1, ...tabRows.map(r => r.count));
+  const projectBars = tabRows.map(r => {
+    const cw = TAB_COLORWAYS[r.color];
+    const pct = Math.round((r.count / maxTabPending) * 100);
     return `<div class="stat-bar-row">
-      <div class="bar-label">${esc(p.name)}</div>
+      <div class="bar-label">${esc(r.name)}</div>
       <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${cw.c};"></div></div>
-      <div class="bar-count">${count}</div>
+      <div class="bar-count">${r.count}</div>
     </div>`;
   }).join('');
+
+  // ---- Member database / catalogue ----
+  const people = state.members === null ? [] : catalogueRows();
+  const withPhone = people.filter(r => r.contacts.some(c => contactValueType(c.value) === 'phone')).length;
+  const withEmail = people.filter(r => r.contacts.some(c => contactValueType(c.value) === 'email')).length;
+  const multiSupply = people.filter(r => r.supplies.length > 1).length;
+  const supplyCount = people.reduce((n, r) => n + r.supplies.length, 0);
+  const checkSurplusAll = scopeEntries('check-surplus').length;
+  const checkOffsetAll = scopeEntries('check-offset').length;
+  const otherAll = (state.entries[OTHER_ID]||[]).length;
 
   const highlight = done.length > 0
     ? `Έχεις ολοκληρώσει <strong>${done.length}</strong> αλλαγ${done.length===1?'ή':'ές'} μέχρι στιγμής — συνέχισε έτσι! 🎉`
@@ -2336,7 +2420,7 @@ function renderStats(){
         <div class="stat-card"><div class="stat-number">${activePending}</div><div class="stat-label">Εκκρεμούν τώρα</div></div>
         <div class="stat-card"><div class="stat-number">${done.length}</div><div class="stat-label">Ολοκληρώθηκαν συνολικά</div></div>
         <div class="stat-card"><div class="stat-number">${deleted.length}</div><div class="stat-label">Διαγράφηκαν</div></div>
-        <div class="stat-card"><div class="stat-number">${state.contacts.length}</div><div class="stat-label">Μέλη στον Κατάλογο</div></div>
+        <div class="stat-card"><div class="stat-number">${people.length}</div><div class="stat-label">Μέλη στον Κατάλογο</div></div>
         <div class="stat-card"><div class="stat-number">${doneThisMonth}</div><div class="stat-label">Ολοκληρώθηκαν αυτόν τον μήνα</div></div>
         <div class="stat-card"><div class="stat-number">${doneThisWeek}</div><div class="stat-label">Ολοκληρώθηκαν τις τελευταίες 7 μέρες</div></div>
         <div class="stat-card"><div class="stat-number">${avgDays!==null ? avgDays : '—'}</div><div class="stat-label">Μέσος χρόνος ολοκλήρωσης (ημέρες)</div></div>
@@ -2371,8 +2455,24 @@ function renderStats(){
         </div>
       </div>
 
-      <div class="stat-section-title">Εκκρεμότητες ανά έργο</div>
+      <div class="stat-section-title">Εκκρεμότητες ανά καρτέλα</div>
       <div class="stat-bars">${projectBars}</div>
+
+      <div class="stat-section-title" style="margin-top:8px;">Έλεγχοι και άλλα αιτήματα</div>
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-number">${checkSurplusAll}</div><div class="stat-label">Έλεγχος περισσεύματος (σύνολο)</div></div>
+        <div class="stat-card"><div class="stat-number">${checkOffsetAll}</div><div class="stat-label">Έλεγχος συμψηφισμού (σύνολο)</div></div>
+        <div class="stat-card"><div class="stat-number">${otherAll}</div><div class="stat-label">Άλλα αιτήματα (σύνολο)</div></div>
+      </div>
+
+      <div class="stat-section-title" style="margin-top:8px;">Βάση μελών</div>
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-number">${people.length}</div><div class="stat-label">Άτομα στη βάση</div></div>
+        <div class="stat-card"><div class="stat-number">${supplyCount}</div><div class="stat-label">Παροχές συνολικά</div></div>
+        <div class="stat-card"><div class="stat-number">${multiSupply}</div><div class="stat-label">Άτομα με πάνω από μία παροχή</div></div>
+        <div class="stat-card"><div class="stat-number">${withPhone}</div><div class="stat-label">Με τηλέφωνο</div></div>
+        <div class="stat-card"><div class="stat-number">${withEmail}</div><div class="stat-label">Με email</div></div>
+      </div>
 
       <div class="stat-section-title" style="margin-top:8px;">Αιτήματα νέων μελών</div>
       <div class="stats-grid">
@@ -2404,8 +2504,10 @@ function renderStats(){
 
 /* ---------- render: CONTACTS page ---------- */
 
+const CONTACTS_PAGE_LIMIT = 500;
+
 function renderContacts(){
-  if(state.contactsLoading || state.contacts === undefined){
+  if(state.contactsLoading || state.contacts === undefined || state.members === undefined){
     return `
       <div class="contacts-wrap">
         <div class="kicker">Κατάλογος επικοινωνίας</div>
@@ -2414,30 +2516,17 @@ function renderContacts(){
       </div>`;
   }
 
-  const q = state.contactsSearchQuery.trim().toLowerCase();
-  let rows = [...state.contacts];
+  const allPeople = catalogueRows();
+  const rows = filteredCatalogueRows();
+  const shown = rows.slice(0, CONTACTS_PAGE_LIMIT);
 
-  if(q){
-    rows = rows.filter(r => fullName(r).toLowerCase().includes(q) || (r.afm && r.afm.includes(state.contactsSearchQuery.trim())));
-  }
-  if(state.contactsProjectFilter !== 'all'){
-    rows = rows.filter(r => (r.projectIds||[]).includes(state.contactsProjectFilter));
-  }
-  if(state.contactsTypeFilter !== 'all'){
-    rows = rows.filter(r => r.contacts.some(c => contactValueType(c.value) === state.contactsTypeFilter));
-  }
-  rows.sort((a,b)=> {
-    const pa = nameParts(a), pb = nameParts(b);
-    return pa.last.localeCompare(pb.last, 'el') || pa.first.localeCompare(pb.first, 'el');
-  });
-
-  const projectOptionsHtml = PROJECTS.map(p =>
+  const projectOptionsHtml = REAL_PROJECTS.map(p =>
     `<option value="${p.id}" ${state.contactsProjectFilter===p.id?'selected':''}>${esc(p.name)}</option>`
   ).join('');
 
   let tableHtml;
-  if(state.contacts.length === 0){
-    tableHtml = `<div class="empty-state">Δεν υπάρχουν ακόμη καταχωρημένα στοιχεία επικοινωνίας.<br>Προστίθενται αυτόματα κάθε φορά που καταχωρείς αίτημα.</div>`;
+  if(allPeople.length === 0){
+    tableHtml = `<div class="empty-state">Δεν υπάρχουν ακόμη στοιχεία μελών.<br>Προστίθενται αυτόματα κάθε φορά που καταχωρείς αίτημα.</div>`;
   } else if(rows.length === 0){
     tableHtml = `<div class="empty-state">Κανένα αποτέλεσμα με αυτά τα φίλτρα.</div>`;
   } else {
@@ -2448,6 +2537,7 @@ function renderContacts(){
             <col class="col-lastname">
             <col class="col-firstname">
             <col class="col-afm">
+            <col class="col-supplies">
             <col class="col-projects">
             <col class="col-values">
           </colgroup>
@@ -2456,24 +2546,23 @@ function renderContacts(){
               <th>Επώνυμο</th>
               <th>Όνομα</th>
               <th>ΑΦΜ</th>
+              <th>Παροχές</th>
               <th>Έργα</th>
               <th>Στοιχεία επικοινωνίας</th>
             </tr>
           </thead>
           <tbody>
-            ${rows.map(r => {
-              const {last, first} = nameParts(r);
-              const projBadges = (r.projectIds||[]).map(pid => {
-                const p = PROJECTS.find(x=>x.id===pid);
-                if(!p) return '';
-                const cw = TAB_COLORWAYS[p.color];
-                return `<span class="badge-partial" style="color:${cw.dark}; background:${cw.soft}; border-color:${cw.c}; margin:0 4px 4px 0; display:inline-block;">${esc(p.name)}</span>`;
+            ${shown.map(r => {
+              const projBadges = r.projectBadges.map(b => {
+                const cw = TAB_COLORWAYS[b.color] || TAB_COLORWAYS.all;
+                return `<span class="badge-partial" style="color:${cw.dark}; background:${cw.soft}; border-color:${cw.c}; margin:0 4px 4px 0; display:inline-block;">${esc(b.label)}</span>`;
               }).join('') || '—';
               return `
               <tr>
-                <td class="col-lastname">${esc(last)}</td>
-                <td class="col-firstname">${esc(first)}</td>
+                <td class="col-lastname">${esc(r.lastName)}</td>
+                <td class="col-firstname">${esc(r.firstName)}</td>
                 <td class="col-afm">${r.afm ? esc(r.afm) : '—'}</td>
+                <td class="col-supplies">${r.supplies.length ? r.supplies.map(sp => `<div class="value-line">${esc(sp)}</div>`).join('') : '—'}</td>
                 <td class="col-projects">${projBadges}</td>
                 <td class="col-values">
                   ${r.contacts.length
@@ -2484,7 +2573,8 @@ function renderContacts(){
             }).join('')}
           </tbody>
         </table>
-      </div>`;
+      </div>
+      ${rows.length > shown.length ? `<div class="muted" style="margin-top:10px;">Εμφανίζονται τα πρώτα ${shown.length} από ${rows.length} — περιόρισε με αναζήτηση ή φίλτρο. Το Excel περιλαμβάνει όλα.</div>` : ''}`;
   }
 
   return `
@@ -2495,7 +2585,7 @@ function renderContacts(){
         <div class="contacts-filters">
           <div class="field" style="margin-bottom:0;">
             <label for="in-contacts-search">Αναζήτηση</label>
-            <input type="text" id="in-contacts-search" placeholder="όνομα ή ΑΦΜ" value="${esc(state.contactsSearchQuery)}" autocomplete="off">
+            <input type="text" id="in-contacts-search" placeholder="όνομα, ΑΦΜ, παροχή, τηλέφωνο ή email" value="${esc(state.contactsSearchQuery)}" autocomplete="off">
           </div>
           <div class="field" style="margin-bottom:0;">
             <label for="in-contacts-project">Έργο</label>
@@ -2514,7 +2604,7 @@ function renderContacts(){
           </div>
         </div>
         <div class="contacts-count">
-          ${rows.length} από ${state.contacts.length} καταχωρημένα άτομα
+          ${rows.length} από ${allPeople.length} άτομα
           <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="contacts" style="margin-left:10px;">⬇ Excel</button>
         </div>
       </div>
