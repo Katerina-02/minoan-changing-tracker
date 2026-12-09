@@ -1569,14 +1569,57 @@ async function uploadAttachment(file){
   }
 }
 
+// Completing a request that has an attachment (e.g. the bill) deletes that file for
+// good. This dialog lives on <body>, outside the re-rendered root, so the periodic
+// refresh can't wipe it. Resolves true = continue (delete the file), false = cancel.
+function askCompleteWithAttachment(e){
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed; inset:0; background:rgba(20,30,40,.45); display:flex; align-items:center; justify-content:center; z-index:9999; padding:16px;';
+    wrap.innerHTML = `
+      <div role="dialog" aria-modal="true" style="background:var(--surface); color:var(--ink); max-width:460px; width:100%; border-radius:14px; padding:22px 24px; box-shadow:0 12px 40px rgba(0,0,0,.25);">
+        <div style="font-weight:700; font-size:16px; margin-bottom:10px;">Ολοκλήρωση αιτήματος</div>
+        <div style="font-size:14px; line-height:1.5; margin-bottom:6px;">Με την ολοκλήρωση του αιτήματος το συνημμένο αρχείο
+          <strong>«${esc(e.fileName || 'Αρχείο')}»</strong> θα <strong>διαγραφεί μόνιμα</strong> και δεν θα μπορεί να ανακτηθεί.</div>
+        <div style="font-size:13px; color:var(--ink-soft); margin-bottom:16px;">Αν το χρειάζεσαι, κατέβασέ το πρώτα.</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+          <button class="btn btn-quiet" data-ans="cancel">Ακύρωση</button>
+          <a class="btn btn-partial" data-ans="download" href="${esc(attachmentViewUrl(e))}" download="${esc(e.fileName || 'attachment')}" style="text-decoration:none;">Λήψη λογαριασμού</a>
+          <button class="btn btn-primary" data-ans="continue">Συνέχεια</button>
+        </div>
+      </div>`;
+    const close = ans => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(ans); };
+    const onKey = ev => { if(ev.key === 'Escape') close(false); };
+    wrap.addEventListener('click', ev => {
+      const t = ev.target.closest('[data-ans]');
+      if(t){
+        if(t.dataset.ans === 'cancel') close(false);
+        else if(t.dataset.ans === 'continue') close(true);
+        return; // "download": let the link work, keep the dialog open
+      }
+      if(ev.target === wrap) close(false);
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(wrap);
+  });
+}
+
 async function markDone(id, projectId){
   const list = state.entries[projectId] || [];
-  const e = list.find(x=>x.id===id);
+  let e = list.find(x=>x.id===id);
   if(!e) return;
+  const hadFile = !!e.fileUrl;
+  if(hadFile){
+    if(!(await askCompleteWithAttachment(e))) return;
+    e = (state.entries[projectId] || []).find(x=>x.id===id); // the list may have been refreshed meanwhile
+    if(!e) return;
+  }
   e.status = 'done';
   e.completedDate = todayISO();
+  const fields = {status:'done', completedDate: e.completedDate};
+  if(hadFile){ e.fileUrl = null; e.fileName = null; fields.fileUrl = null; fields.fileName = null; } // the server deletes the stored file
   render();
-  const ok = await patchEntry(id, {status:'done', completedDate: e.completedDate});
+  const ok = await patchEntry(id, fields);
   if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.');
 }
 
@@ -1584,15 +1627,17 @@ async function completeMembership(id, enrolledProjectId){
   const list = state.entries[MEMBERSHIP_BUCKET] || [];
   const e = list.find(x=>x.id===id);
   if(!e) return;
+  const hadFile = !!e.fileUrl;
+  if(hadFile && !(await askCompleteWithAttachment(e))) return;
   e.status = 'done';
   e.completedDate = todayISO();
   e.projectId = enrolledProjectId;
   e.membershipChecklist = {account:true, afm:true, application:true, agreement:true};
+  const fields = {status:'done', completedDate: e.completedDate, projectId: enrolledProjectId, membershipChecklist: e.membershipChecklist};
+  if(hadFile){ e.fileUrl = null; e.fileName = null; fields.fileUrl = null; fields.fileName = null; }
   state.membershipCompleteId = null;
   render();
-  const ok = await patchEntry(id, {
-    status:'done', completedDate: e.completedDate, projectId: enrolledProjectId, membershipChecklist: e.membershipChecklist
-  });
+  const ok = await patchEntry(id, fields);
   if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.');
 }
 
