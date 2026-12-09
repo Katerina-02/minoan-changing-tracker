@@ -1271,8 +1271,10 @@ async function refreshEntries(projectId){
     const res = await fetch(entriesFetchUrl(projectId), {cache: 'no-store'});
     if(!res.ok) return;
     const rows = await res.json();
-    state.entries[projectId] = rows.map(rowToEntry);
-    render();
+    const next = rows.map(rowToEntry);
+    const changed = JSON.stringify(next) !== JSON.stringify(state.entries[projectId]);
+    state.entries[projectId] = next;
+    if(changed) render(); // unchanged data: don't redraw (keeps typing/scroll untouched)
   }catch(err){ /* transient network hiccup — try again next tick */ }
 }
 
@@ -1323,8 +1325,10 @@ async function refreshContacts(){
     const res = await fetch('/api/contacts', {cache: 'no-store'});
     if(!res.ok) return;
     const rows = await res.json();
-    state.contacts = rows.map(rowToContact);
-    render();
+    const next = rows.map(rowToContact);
+    const changed = JSON.stringify(next) !== JSON.stringify(state.contacts);
+    state.contacts = next;
+    if(changed) render();
   }catch(err){ /* transient network hiccup — try again next tick */ }
 }
 
@@ -1385,15 +1389,18 @@ function contactValueType(v){
 /* ---------- member database (imported list + rows added at registration) ---------- */
 
 async function loadMembers(){
+  let changed = false;
   try{
     const res = await fetch('/api/members', {cache: 'no-store'});
     if(!res.ok) throw new Error('load failed');
-    state.members = await res.json();
+    const rows = await res.json();
+    changed = JSON.stringify(rows) !== JSON.stringify(state.members);
+    state.members = rows;
   }catch(err){
-    if(state.members === undefined) state.members = null; // null = could not load, checks are skipped
+    if(state.members === undefined){ state.members = null; changed = true; } // null = could not load, checks are skipped
   }
-  // the catalogue and the statistics are built from this list — redraw when it arrives
-  if(state.page === 'contacts' || state.page === 'stats') render();
+  // the catalogue and the statistics are built from this list — redraw when it changes
+  if(changed && (state.page === 'contacts' || state.page === 'stats')) render();
 }
 
 const normStr = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
@@ -1797,9 +1804,13 @@ function goToPage(page){
   }
   if(page === 'membershipView') loadEntries(MEMBERSHIP_BUCKET);
   if(page === 'search'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); }
-  if(page === 'contacts'){ loadContacts(); loadMembers(); }
+  if(page === 'contacts'){ loadContacts(); refreshContacts(); loadMembers(); }
   if(page === 'home') loadMembers(); // pick up rows other people added
-  if(page === 'stats'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); loadContacts(); loadMembers(); }
+  if(page === 'stats'){
+    PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); loadContacts(); loadMembers();
+    // always pull the latest on opening, so the numbers reflect everyone's latest changes
+    refreshAllData();
+  }
   render();
 }
 
@@ -3833,15 +3844,23 @@ loadUsers();
 // the user has an edit box open, and while on the "Καταχώρηση" (new
 // request) page — every field there is an uncontrolled input only read
 // at submit time, so a re-render mid-typing would silently erase it.
-setInterval(()=>{
-  if(document.hidden) return;
-  if(state.page === 'home') return;
-  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId) return;
+function refreshAllData(){
   Object.keys(state.entries).forEach(pid => {
     if(state.entries[pid] !== undefined) refreshEntries(pid);
   });
   if(state.contacts !== undefined) refreshContacts();
-}, 20000);
+  loadMembers();
+}
+setInterval(()=>{
+  if(document.hidden) return;
+  if(state.page === 'home') return;
+  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId) return;
+  refreshAllData();
+}, 10000);
+// coming back to the tab: catch up immediately instead of waiting for the next tick
+document.addEventListener('visibilitychange', () => {
+  if(!document.hidden && state.page !== 'home') refreshAllData();
+});
 </script>
 </body>
 </html>
