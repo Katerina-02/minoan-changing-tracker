@@ -3794,6 +3794,14 @@ function hideSuggestionBoxes(){
   });
 }
 
+// Switches the registration form's Έργο dropdown (only when it is editable, i.e. not
+// for new-member / ΑΛΛΟ requests, and only to a real project).
+function setFormProject(projectId){
+  const sel = document.getElementById('in-project');
+  if(!sel || sel.disabled || !projectId) return;
+  if([...sel.options].some(o => o.value === projectId)) sel.value = projectId;
+}
+
 function pickMember(memberId){
   const m = (state.members||[]).find(x => x.id === memberId);
   if(!m) return;
@@ -3804,6 +3812,7 @@ function pickMember(memberId){
   if(m.supplyNumber) set('in-supply', m.supplyNumber);
   const contact = preferredMemberContact(m);
   if(contact) set('in-contact', contact);
+  setFormProject(projectIdFromLabel(m.projectLabel));
   hideSuggestionBoxes();
   updateDupWarning();
 }
@@ -3822,6 +3831,7 @@ function pickSuggestion(contactId){
   if(contactEl && r.contacts && r.contacts.length){
     contactEl.value = r.contacts[r.contacts.length-1].value;
   }
+  if((r.projectIds||[]).length === 1) setFormProject(r.projectIds[0]); // several projects: leave the choice to the user
   hideSuggestionBoxes();
   updateDupWarning();
 }
