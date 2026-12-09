@@ -536,6 +536,8 @@ const TAB_COLORWAYS = {
     const h = Math.round(a[0]+(b[0]-a[0])*u), s = Math.round(a[1]+(b[1]-a[1])*u), l = Math.round(a[2]+(b[2]-a[2])*u);
     TAB_COLORWAYS['r'+i] = {c:`hsl(${h} ${s}% ${l}%)`, soft:`hsl(${h} ${Math.min(s,70)}% 94%)`, dark:`hsl(${h} ${s}% ${Math.max(l-14,22)}%)`};
   }
+  // 11th tab (ΝΕΑ ΜΕΛΗ): deeper orange tending to red, past the end of the ribbon.
+  TAB_COLORWAYS.r10 = {c:'hsl(8 78% 46%)', soft:'hsl(8 70% 94%)', dark:'hsl(8 78% 32%)'};
 })();
 
 const state = {
@@ -1330,9 +1332,8 @@ function memberName(m){ return `${m.lastName||''} ${m.firstName||''}`.trim(); }
 
 // The contact value worth auto-filling: a mobile if there is one, else any phone, else the email.
 function preferredMemberContact(m){
-  const phones = [m.phone1, m.phone2].filter(Boolean);
-  const mobile = phones.find(p => /^(\+?30)?\s*69\d/.test(p.replace(/[\s-]/g,'')));
-  return mobile || phones[0] || m.email || '';
+  // a member can have several phones (and an email) — fill them all in
+  return [m.phone1, m.phone2, m.email].filter(Boolean).join(', ');
 }
 
 // Everything that differs from what the database already knows. Empty = nothing new.
@@ -1383,7 +1384,7 @@ async function saveMemberRow(afm, supply, last, first, contactText, projectLabel
   const row = {
     id: 'reg' + uid(), supplyNumber: supply || null, projectLabel: projectLabel || null,
     lastName: last.trim(), firstName: first.trim(), afm: afm || null,
-    phone1: phones[0] || null, phone2: phones[1] || null, email: tokens.find(t => t.includes('@')) || null,
+    phone1: phones[0] || null, phone2: phones.slice(1).join(', ') || null, email: tokens.filter(t => t.includes('@')).join(', ') || null,
   };
   if(!row.lastName) return true;
   try{
@@ -1652,7 +1653,12 @@ async function updateEntryFields(id, projectId, fields){
 }
 
 function switchProject(id){
-  state.currentProject = id;
+  if(id === MEMBERSHIP_BUCKET){
+    state.page = 'membershipView';
+  } else {
+    state.currentProject = id;
+    state.page = 'view';
+  }
   state.deletingId = null;
   state.deletingProjectId = null;
   state.permanentDeleteId = null;
@@ -1665,7 +1671,9 @@ function switchProject(id){
   state.membershipCompleteId = null;
   state.viewSearchQuery = '';
   state.changeTypeMenuOpen = false;
-  if(isMultiScope(id)){
+  if(id === MEMBERSHIP_BUCKET){
+    loadEntries(MEMBERSHIP_BUCKET);
+  } else if(isMultiScope(id)){
     PROJECTS.forEach(p => loadEntries(p.id));
   } else {
     loadEntries(id);
@@ -2515,21 +2523,23 @@ function renderAccount(){
 }
 
 function renderHome(){
-  const optionsHtml = PROJECTS.map(p=>{
+  const optionsHtml = REAL_PROJECTS.map(p=>{
     const selected = p.id === state.homeSelectedProject;
     return `<option value="${p.id}" ${selected?'selected':''}>${esc(p.name)}</option>`;
   }).join('');
 
   const isMembership = state.homeFormType === 'membership';
+  const isOther = state.homeFormType === 'other'; // "Άλλο αίτημα": no project, no change types
 
   return `
     <div class="home-wrap">
       <div class="form-type-toggle">
-        <button class="form-type-btn ${!isMembership?'active':''}" data-action="set-home-form-type" data-type="change">Αίτημα αλλαγής</button>
+        <button class="form-type-btn ${(!isMembership && !isOther)?'active':''}" data-action="set-home-form-type" data-type="change">Αίτημα αλλαγής</button>
+        <button class="form-type-btn ${isOther?'active':''}" data-action="set-home-form-type" data-type="other">Άλλο αίτημα</button>
         <button class="form-type-btn ${isMembership?'active':''}" data-action="set-home-form-type" data-type="membership">Αίτημα νέου μέλους</button>
       </div>
 
-      ${!isMembership ? `
+      ${(!isMembership && !isOther) ? `
       <details class="completed-wrap" style="margin-bottom:22px;">
         <summary>⇅ Μαζική εισαγωγή από Excel</summary>
         <div class="completed-body">
@@ -2545,8 +2555,8 @@ function renderHome(){
         </div>
       </details>` : ''}
 
-      <div class="kicker">${isMembership ? 'Νέο αίτημα ένταξης' : 'Νέο αίτημα αλλαγής'}</div>
-      <h2>${isMembership ? 'Καταχώρηση αιτήματος ένταξης' : 'Καταχώρηση αιτήματος'}</h2>
+      <div class="kicker">${isMembership ? 'Νέο αίτημα ένταξης' : (isOther ? 'Νέο άλλο αίτημα' : 'Νέο αίτημα αλλαγής')}</div>
+      <h2>${isMembership ? 'Καταχώρηση αιτήματος ένταξης' : (isOther ? 'Καταχώρηση άλλου αιτήματος' : 'Καταχώρηση αιτήματος')}</h2>
 
       <div class="reg-form">
         <div class="field" style="position:relative;">
@@ -2555,8 +2565,8 @@ function renderHome(){
           <div id="supply-suggestions" class="suggestions-box" style="display:none;"></div>
           <div class="field-hint" id="supply-hint" style="display:none;">Ο αριθμός παροχής έχει έως 11 ψηφία — δεν μπαίνουν άλλα.</div>
         </div>
-        <div class="field">
-          <label for="in-project">Έργο${isMembership ? ' <span style="font-weight:400; opacity:.75;">(αποφασίζεται κατά την ένταξη)</span>' : ' <span style="font-weight:400; opacity:.75;">(ή «ΑΛΛΟ» αν δεν ανήκει σε έργο)</span>'}</label>
+        <div class="field" style="${isOther ? 'display:none;' : ''}">
+          <label for="in-project">Έργο${isMembership ? ' <span style="font-weight:400; opacity:.75;">(αποφασίζεται κατά την ένταξη)</span>' : ''}</label>
           <select id="in-project" ${isMembership ? 'disabled' : ''}>${optionsHtml}</select>
         </div>
         <div class="reg-row2">
@@ -2592,8 +2602,8 @@ function renderHome(){
             <input type="text" id="in-contact-name" placeholder="π.χ. σύζυγος, πατέρας…">
           </div>
         </div>
-        ${!isMembership ? `
-        <div class="field" id="in-changetype-field" style="${state.homeSelectedProject===OTHER_ID?'display:none;':''}">
+        ${(!isMembership && !isOther) ? `
+        <div class="field" id="in-changetype-field">
           <label>Είδος αλλαγής <span style="font-weight:400; opacity:.75;">(μπορείς να επιλέξεις παραπάνω από ένα)</span></label>
           <div class="checkbox-group">
             ${CHANGE_TYPES.map(ct => `
@@ -2616,7 +2626,7 @@ function renderHome(){
           </div>
         </div>` : ''}
         <div class="field">
-          <label for="in-desc">${isMembership ? 'Σημειώσεις αιτήματος' : 'Περιγραφή αλλαγής'}</label>
+          <label for="in-desc">${isMembership ? 'Σημειώσεις αιτήματος' : (isOther ? 'Περιγραφή αιτήματος' : 'Περιγραφή αλλαγής')}</label>
           <textarea id="in-desc" rows="3" placeholder="${isMembership ? 'π.χ. ενδιαφέρεται να μπει με τη νέα του παροχή' : 'π.χ. Αύξηση ισχύος κατά 1kW'}"></textarea>
         </div>
         ${isMembership ? `
@@ -2741,6 +2751,32 @@ function hasActiveModalIn(list){
   return list.some(item => activeIds.includes((item.e || item).id));
 }
 
+// Sidebar shared by the change views and the new-member view. Every tab
+// carries its own hue from the ribbon palette (r0…r10).
+function renderSidebarTabs(allLoaded){
+  const activeId = state.page === 'membershipView' ? MEMBERSHIP_BUCKET : state.currentProject;
+  const tabBtn = (id, letter, label, colorKey, count) => {
+    const active = activeId === id;
+    const cw = TAB_COLORWAYS[colorKey];
+    return `
+      <button class="tab ${active?'active':''}" data-action="switch" data-id="${id}" style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};">
+        <span class="letter">${letter}</span>
+        <span>${esc(label)}</span>
+        ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
+      </button>`;
+  };
+  const scopeTab = (id, letter, colorKey) => tabBtn(id, letter, SCOPE_NAMES[id], colorKey, allLoaded ? pendingInScope(id).length : null);
+  const other = PROJECTS.find(p => p.id === OTHER_ID);
+  const membershipLoaded = state.entries[MEMBERSHIP_BUCKET] !== undefined;
+  return scopeTab(EVERY_ID, 'Ο', 'r0') + scopeTab(ALL_ID, 'Σ', 'r1')
+    + REAL_PROJECTS.map(p => tabBtn(p.id, p.letter, p.name.replace(/^[ΑΒΓ]\s*/,''), p.color, state.entries[p.id] ? pendingInScope(p.id).length : null)).join('')
+    + `<div class="tabs-sep"></div>`
+    + CHECK_TABS.map(t => tabBtn(t.id, t.letter, t.name, t.color, allLoaded ? pendingInScope(t.id).length : null)).join('')
+    + tabBtn(other.id, other.letter, other.name, other.color, state.entries[other.id] ? pendingInScope(other.id).length : null)
+    + `<div class="tabs-sep"></div>`
+    + tabBtn(MEMBERSHIP_BUCKET, 'Ν', 'ΝΕΑ ΜΕΛΗ', 'r10', membershipLoaded ? membershipPendingSorted().length : null);
+}
+
 function renderView(){
   const isAll = state.currentProject === ALL_ID || state.currentProject === EVERY_ID;
   const isEvery = state.currentProject === EVERY_ID;
@@ -2751,29 +2787,7 @@ function renderView(){
   const loading = isMulti ? null : state.loading[state.currentProject];
   const allLoaded = PROJECTS.every(p => state.entries[p.id] !== undefined);
 
-  // Every tab carries its own hue from the 10-step ribbon palette, always
-  // (not only when active), so the sidebar reads as a rainbow.
-  const tabBtn = (id, letter, label, colorKey, count) => {
-    const active = state.currentProject === id;
-    const cw = TAB_COLORWAYS[colorKey];
-    return `
-      <button class="tab ${active?'active':''}" data-action="switch" data-id="${id}" style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};">
-        <span class="letter">${letter}</span>
-        <span>${esc(label)}</span>
-        ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
-      </button>`;
-  };
-  const scopeTab = (id, letter, colorKey) => tabBtn(id, letter, SCOPE_NAMES[id], colorKey, allLoaded ? pendingInScope(id).length : null);
-  const allTabHtml = scopeTab(EVERY_ID, 'Ο', 'r0') + scopeTab(ALL_ID, 'Σ', 'r1');
-
-  const tabsHtml = allTabHtml + REAL_PROJECTS.map(p =>
-    tabBtn(p.id, p.letter, p.name.replace(/^[ΑΒΓ]\s*/,''), p.color, state.entries[p.id] ? pendingInScope(p.id).length : null)
-  ).join('') + `<div class="tabs-sep"></div>` + CHECK_TABS.map(t =>
-    tabBtn(t.id, t.letter, t.name, t.color, allLoaded ? pendingInScope(t.id).length : null)
-  ).join('') + (()=>{
-    const t = PROJECTS.find(p => p.id === OTHER_ID);
-    return tabBtn(t.id, t.letter, t.name, t.color, state.entries[t.id] ? pendingInScope(t.id).length : null);
-  })();
+  const tabsHtml = renderSidebarTabs(allLoaded);
 
   let mainHtml = '';
 
@@ -2933,7 +2947,7 @@ function renderMembershipView(){
   const loading = state.loading[MEMBERSHIP_BUCKET];
 
   if(loading || loaded === undefined){
-    return `<div class="main" style="margin:24px;"><div class="empty-state">Φόρτωση…</div></div>`;
+    return `<div class="view-app"><div class="tabs">${renderSidebarTabs(PROJECTS.every(p => state.entries[p.id] !== undefined))}</div><div class="main"><div class="empty-state">Φόρτωση…</div></div></div>`;
   }
 
   const q = state.viewSearchQuery.trim().toLowerCase();
@@ -2967,7 +2981,8 @@ function renderMembershipView(){
     : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αίτηση.</div>`);
 
   return `
-    <div class="main" style="margin:24px;">
+    <div class="view-app"><div class="tabs">${renderSidebarTabs(PROJECTS.every(p => state.entries[p.id] !== undefined))}</div>
+    <div class="main">
       <div class="project-title">Αιτήματα νέων μελών</div>
       <div class="project-sub">${pending.length} εκκρεμ${pending.length===1?'ό':'ή'} · ${done.length} ολοκληρωμέν${done.length===1?'ο':'α'}${deleted.length ? ` · ${deleted.length} διαγραμμέν${deleted.length===1?'ο':'α'}` : ''}</div>
 
@@ -3005,7 +3020,7 @@ function renderMembershipView(){
         <summary>Διαγραμμένα (${deleted.length}) <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="m-deleted" style="margin-left:10px;">⬇ Excel</button></summary>
         <div class="completed-body">${deletedHtml}</div>
       </details>
-    </div>`;
+    </div></div>`;
 }
 
 /* ---------- master render ---------- */
@@ -3019,14 +3034,7 @@ function render(){
       <div class="topnav">
         <h1>ΜΙΝΩΑ<span class="wordmark-sub">Σύστημα Διαχείρισης</span></h1>
         <button class="navbtn ${state.page==='home'?'active':''}" data-action="goto" data-page="home">Καταχώρηση</button>
-        <div class="navbtn-dropdown-wrap">
-          <button class="navbtn ${(state.page==='view'||state.page==='membershipView')?'active':''}" data-action="toggle-view-menu">Προβολή αιτημάτων ▾</button>
-          ${state.viewMenuOpen ? `
-            <div class="navbtn-dropdown">
-              <button data-action="goto" data-page="view">Αιτήματα αλλαγών</button>
-              <button data-action="goto" data-page="membershipView">Αιτήματα νέων μελών</button>
-            </div>` : ''}
-        </div>
+        <button class="navbtn ${(state.page==='view'||state.page==='membershipView')?'active':''}" data-action="goto" data-page="view">Προβολή αιτημάτων</button>
         <button class="navbtn ${state.page==='search'?'active':''}" data-action="goto" data-page="search">Αναζήτηση</button>
         <button class="navbtn ${state.page==='contacts'?'active':''}" data-action="goto" data-page="contacts">Κατάλογος επικοινωνίας</button>
         <button class="navbtn ${state.page==='stats'?'active':''}" data-action="goto" data-page="stats">Στατιστικά</button>
@@ -3277,7 +3285,8 @@ document.addEventListener('click', async (ev)=>{
     if(state.submitting) return;
     const formType = state.homeFormType === 'membership' ? 'membership' : 'change';
     const isMembership = formType === 'membership';
-    const projectId = document.getElementById('in-project').value;
+    const isOther = state.homeFormType === 'other';
+    const projectId = isOther ? OTHER_ID : document.getElementById('in-project').value;
     const supplyNumber = document.getElementById('in-supply').value;
     const date = document.getElementById('in-date').value || todayISO();
     const lastName = document.getElementById('in-lastname').value;
@@ -3293,7 +3302,7 @@ document.addEventListener('click', async (ev)=>{
     const districtHeatingEl = document.getElementById('in-district-heating');
     const isDistrictHeating = !!(districtHeatingEl && districtHeatingEl.checked);
     const isArvi = !!document.getElementById('in-arvi')?.checked;
-    const changeTypes = projectId === OTHER_ID ? [] : [...document.querySelectorAll('.in-changetype-cb:checked')].map(el=>el.value);
+    const changeTypes = isOther ? [] : [...document.querySelectorAll('.in-changetype-cb:checked')].map(el=>el.value);
     const changeTypeOther = changeTypes.includes('other') ? (document.getElementById('in-changetype-other-text')?.value || '').trim().toUpperCase() : '';
     const supplyType = document.querySelector('.in-supplytype-rb:checked')?.value || '';
 
@@ -3312,7 +3321,7 @@ document.addEventListener('click', async (ev)=>{
     if(!supplyNumber.trim()) missing.push({id:'in-supply', label:'Αριθμός παροχής'});
     if(!lastName.trim()) missing.push({id:'in-lastname', label:'Επώνυμο'});
     if(!firstName.trim()) missing.push({id:'in-firstname', label:'Όνομα'});
-    if(!desc.trim()) missing.push({id:'in-desc', label: isMembership ? 'Σημειώσεις αιτήματος' : 'Περιγραφή αλλαγής'});
+    if(!desc.trim()) missing.push({id:'in-desc', label: isMembership ? 'Σημειώσεις αιτήματος' : (isOther ? 'Περιγραφή αιτήματος' : 'Περιγραφή αλλαγής')});
 
     if(missing.length){
       markFieldErrors(missing.map(f=>f.id));
@@ -3334,7 +3343,7 @@ document.addEventListener('click', async (ev)=>{
       if(!proceedMember) return;
     }
     const bucketId = isMembership ? MEMBERSHIP_BUCKET : projectId;
-    if(!isMembership) state.homeSelectedProject = projectId;
+    if(!isMembership && !isOther) state.homeSelectedProject = projectId;
     const proj = isMembership ? null : PROJECTS.find(p=>p.id===projectId);
     state.submitting = true;
     setTimeout(()=>{
@@ -3520,15 +3529,6 @@ document.addEventListener('change', (ev)=>{
     }
   }
   if(ev.target.id === 'in-project'){
-    const ctf = document.getElementById('in-changetype-field');
-    if(ctf){
-      const isOther = ev.target.value === OTHER_ID;
-      ctf.style.display = isOther ? 'none' : '';
-      if(isOther){
-        document.querySelectorAll('.in-changetype-cb').forEach(cb => cb.checked = false);
-        const cto = document.getElementById('in-changetype-other-text'); if(cto){ cto.value=''; cto.style.display='none'; }
-      }
-    }
     updateDupWarning();
   }
   if(ev.target.classList.contains('mc-check') || ev.target.id === 'mc-project'){
@@ -3675,7 +3675,7 @@ function updateDupWarning(){
   const firstEl = document.getElementById('in-firstname');
   const afmEl = document.getElementById('in-afm');
   if(!projectEl || !lastEl || !firstEl || !afmEl) return;
-  const projectId = projectEl.value;
+  const projectId = state.homeFormType === 'other' ? OTHER_ID : projectEl.value;
   const last = lastEl.value.trim().toLowerCase();
   const first = firstEl.value.trim().toLowerCase();
   const afm = afmEl.value.trim();
