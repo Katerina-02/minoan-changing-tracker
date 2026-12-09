@@ -513,7 +513,11 @@ const SCOPE_NAMES = {[ALL_ID]:'ΟΛΑ ΤΑ ΕΡΓΑ', [EVERY_ID]:'ΟΛΑ'};
 const MEMBERSHIP_BUCKET = 'membership-requests';
 // Stands in for a real project when rendering a membership request in a
 // context (search results) that expects a {id, name, color} project.
-const MEMBERSHIP_PSEUDO_PROJECT = {id: MEMBERSHIP_BUCKET, letter: 'Μ', name: 'Αίτημα ένταξης', color: 'blue'};
+const MEMBERSHIP_PSEUDO_PROJECT = {id: MEMBERSHIP_BUCKET, letter: 'Μ', name: 'Αίτημα ένταξης', color: 'r10'};
+// Name of a project or of the new-member bucket, for labels in mixed lists.
+function bucketName(pid){
+  return pid === MEMBERSHIP_BUCKET ? 'Αίτημα νέου μέλους' : (PROJECTS.find(p => p.id === pid) || {}).name;
+}
 
 // Filled in server-side (see src/app/tracker/route.ts) with the logged-in user's name/email.
 const CURRENT_USER = {"name":"","email":""};
@@ -744,7 +748,7 @@ function exportXlsx(target){
     const status = target === 'all-pending' ? null : (target === 'all-done' ? 'done' : 'deleted');
     const scope = state.currentProject;
     const tab = CHECK_TABS.find(t => t.id === scope);
-    const projName = pid => (PROJECTS.find(p => p.id === pid) || {}).name;
+    const projName = bucketName;
     const matching = status
       ? scopeEntries(scope).filter(({e}) => e.status === status && (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)))
       : pendingInScope(scope).filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
@@ -889,7 +893,7 @@ function printCurrentPending(){
     printEntryRows('Εκκρεμή αιτήματα νέων μελών', rows);
   } else if(isMultiScope(state.currentProject)){
     const tab = CHECK_TABS.find(t => t.id === state.currentProject);
-    const combined = pendingInScope(state.currentProject).map((row,i) => ({e: row.e, priority: i+1, projLabel: (PROJECTS.find(p=>p.id===row.projectId)||{}).name}));
+    const combined = pendingInScope(state.currentProject).map((row,i) => ({e: row.e, priority: i+1, projLabel: bucketName(row.projectId)}));
     printEntryRows(`Εκκρεμότητες — ${tab ? tab.name : SCOPE_NAMES[state.currentProject]}`, combined.filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e))));
   } else {
     const proj = PROJECTS.find(p=>p.id===state.currentProject);
@@ -1898,7 +1902,7 @@ function renderEntry(e, projectId, priority, opts={}){
   }
   let projectBadge = '';
   if(opts.showProject){
-    const proj = PROJECTS.find(p=>p.id===projectId);
+    const proj = projectId === MEMBERSHIP_BUCKET ? MEMBERSHIP_PSEUDO_PROJECT : PROJECTS.find(p=>p.id===projectId);
     if(proj){
       const cw = TAB_COLORWAYS[proj.color];
       projectBadge = `<span class="badge-partial" style="color:${cw.dark}; background:${cw.soft}; border-color:${cw.c};">${esc(proj.name)}</span>`;
@@ -2060,6 +2064,8 @@ function scopeEntries(scopeId){
     // "ΟΛΑ ΤΑ ΕΡΓΑ" only what appears in the project lists.
     if(isCheck ? checkTabsOf(e).includes(scopeId) : (scopeId === EVERY_ID || inProjectList(e))) out.push({e, projectId: p.id});
   }));
+  // "ΟΛΑ" also includes the new-member requests (kept under their own bucket).
+  if(scopeId === EVERY_ID) (state.entries[MEMBERSHIP_BUCKET]||[]).forEach(e => out.push({e, projectId: MEMBERSHIP_BUCKET}));
   return out;
 }
 
@@ -2785,7 +2791,7 @@ function renderView(){
   const proj = isMulti ? null : PROJECTS.find(p=>p.id===state.currentProject);
   const loaded = isMulti ? null : state.entries[state.currentProject];
   const loading = isMulti ? null : state.loading[state.currentProject];
-  const allLoaded = PROJECTS.every(p => state.entries[p.id] !== undefined);
+  const allLoaded = PROJECTS.every(p => state.entries[p.id] !== undefined) && state.entries[MEMBERSHIP_BUCKET] !== undefined;
 
   const tabsHtml = renderSidebarTabs(allLoaded);
 
