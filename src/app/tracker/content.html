@@ -692,8 +692,21 @@ function priorityMap(scopeId){
 // Priority of one entry within the list it's shown in (used by search results).
 function entryPriority(e, projectId){
   if(e.status !== 'pending' && e.status !== 'partial') return null;
+  if(projectId === MEMBERSHIP_BUCKET) return membershipPendingSorted().findIndex(x => x.id === e.id) + 1 || null;
   const scope = inProjectList(e) ? projectId : checkTabsOf(e)[0];
   return getPendingSorted(scope).findIndex(x => x.id === e.id) + 1 || null;
+}
+
+// Pending entries of a view with their #N. In "ΟΛΑ" and "ΟΛΑ ΤΑ ΕΡΓΑ" the number is
+// the one the request has in ITS OWN tab (so two #2s can sit side by side, like a
+// ticket number); in every other tab it is simply the position in that tab.
+// Rows come back as {e, projectId, priority}, in that view's default order.
+function ownNumberedScope(scopeId){ return scopeId === ALL_ID || scopeId === EVERY_ID; }
+function numberedPending(scopeId){
+  const own = ownNumberedScope(scopeId);
+  const rows = pendingInScope(scopeId).map((row,i) => ({...row, priority: own ? entryPriority(row.e, row.projectId) : i+1}));
+  if(own) rows.sort((a,b)=> ((a.priority||1e9) - (b.priority||1e9)) || (a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0));
+  return rows;
 }
 
 // Priority of pending membership requests, as shown in "Αιτήματα νέων μελών".
@@ -759,10 +772,9 @@ function exportXlsx(target){
     const projName = bucketName;
     const matching = status
       ? scopeEntries(scope).filter(({e}) => e.status === status && (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)))
-      : pendingInScope(scope).filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
-    const pmap = priorityMap(scope);
-    const rows = matching.map(({e, projectId}) =>
-      entryToExportRow(e, {project: projName(projectId), withPriority: !status, priority: pmap.get(e.id)}));
+      : numberedPending(scope).filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
+    const rows = matching.map(({e, projectId, priority}) =>
+      entryToExportRow(e, {project: projName(projectId), withPriority: !status, priority}));
     const what = target === 'all-pending' ? 'Εκκρεμότητες' : target === 'all-done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
     const label = tab ? `${tab.name} - ${what}` : `${SCOPE_NAMES[scope]} - ${what}`;
     downloadXlsx(`${label}.xlsx`, label, dropEmptyColumns(rows));
@@ -901,7 +913,7 @@ function printCurrentPending(){
     printEntryRows('Εκκρεμή αιτήματα νέων μελών', rows);
   } else if(isMultiScope(state.currentProject)){
     const tab = CHECK_TABS.find(t => t.id === state.currentProject);
-    const combined = pendingInScope(state.currentProject).map((row,i) => ({e: row.e, priority: i+1, projLabel: bucketName(row.projectId)}));
+    const combined = numberedPending(state.currentProject).map(row => ({e: row.e, priority: row.priority, projLabel: bucketName(row.projectId)}));
     printEntryRows(`Εκκρεμότητες — ${tab ? tab.name : SCOPE_NAMES[state.currentProject]}`, combined.filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e))));
   } else {
     const proj = PROJECTS.find(p=>p.id===state.currentProject);
@@ -2173,10 +2185,7 @@ function renderSearch(){
 
     resultsHtml = matches.length
       ? matches.map(m => {
-          const priority = (m.e.status === 'pending' || m.e.status === 'partial')
-            ? getPendingSorted(inProjectList(m.e) ? m.proj.id : checkTabsOf(m.e)[0]).findIndex(x=>x.id===m.e.id) + 1
-            : null;
-          return renderSearchResult(m.e, m.proj, priority);
+          return renderSearchResult(m.e, m.proj, entryPriority(m.e, m.proj.id));
         }).join('')
       : `<div class="empty-state">Κανένα αίτημα δεν βρέθηκε για "${esc(state.searchQuery.trim())}".</div>`;
   }
@@ -2191,7 +2200,7 @@ function renderSearch(){
           <input type="text" id="in-search" placeholder="π.χ. Παπαδόπουλος, 123456789 ή B0LLXF" value="${esc(state.searchQuery)}" autocomplete="off">
         </div>
       </div>
-      ${q ? `<div style="margin-bottom:14px;"><button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="search">⬇ Excel με τα αποτελέσματα</button></div>` : ''}
+      ${q ? `<div style="margin-bottom:14px;"><button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="search">⬇ Excel με τα αποτελέσματα</button> <span class="muted" style="margin-left:10px;">ο αριθμός #Ν είναι η σειρά προτεραιότητας του αιτήματος στη δική του καρτέλα</span></div>` : ''}
       ${resultsHtml}
     </div>`;
 }
@@ -2814,14 +2823,17 @@ function renderView(){
       const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || typeFilterActive();
       const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
-      const combinedPending = pendingInScope(state.currentProject);
-      const pendingWithPriority = combinedPending.map((row,i) => ({...row, priority: i+1})).filter(({e}) => matches(e));
+      const combinedPending = numberedPending(state.currentProject);
+      const pendingWithPriority = combinedPending.filter(({e}) => matches(e));
+      const byDate = (a,b) => a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0;
 
-      let displayList = pendingWithPriority;
+      let displayList = pendingWithPriority; // default: by priority number (ties: older first)
       if(state.viewSort === 'alpha'){
         displayList = [...pendingWithPriority].sort((a,b)=> fullName(a.e).localeCompare(fullName(b.e), 'el'));
       } else if(state.viewSort === 'newest'){
-        displayList = [...pendingWithPriority].reverse();
+        displayList = [...pendingWithPriority].sort((a,b)=> byDate(b,a));
+      } else if(state.viewSort === 'oldest'){
+        displayList = [...pendingWithPriority].sort(byDate);
       }
 
       const scoped = scopeEntries(state.currentProject);
@@ -2854,10 +2866,11 @@ function renderView(){
         <section class="list-section">
           <div class="section-head">
             <h2>Εκκρεμότητες</h2>
-            <span class="muted">ο αριθμός #Ν δείχνει πάντα τη σειρά προτεραιότητας</span>
+            <span class="muted">${ownNumberedScope(state.currentProject) ? 'ο αριθμός #Ν είναι η σειρά προτεραιότητας του αιτήματος στη δική του καρτέλα' : 'ο αριθμός #Ν δείχνει πάντα τη σειρά προτεραιότητας'}</span>
             <select id="in-view-sort" style="margin-left:auto;">
               <option value="priority" ${state.viewSort==='priority'?'selected':''}>Ταξινόμηση: Προτεραιότητα</option>
               <option value="alpha" ${state.viewSort==='alpha'?'selected':''}>Ταξινόμηση: Αλφαβητικά (Α-Ω)</option>
+              <option value="oldest" ${state.viewSort==='oldest'?'selected':''}>Ταξινόμηση: Παλαιότερες πρώτα</option>
               <option value="newest" ${state.viewSort==='newest'?'selected':''}>Ταξινόμηση: Νεότερες πρώτα</option>
             </select>
             ${renderChangeTypeFilters()}
@@ -2927,7 +2940,8 @@ function renderView(){
           <select id="in-view-sort" style="margin-left:auto;">
             <option value="priority" ${state.viewSort==='priority'?'selected':''}>Ταξινόμηση: Προτεραιότητα</option>
             <option value="alpha" ${state.viewSort==='alpha'?'selected':''}>Ταξινόμηση: Αλφαβητικά (Α-Ω)</option>
-            <option value="newest" ${state.viewSort==='newest'?'selected':''}>Ταξινόμηση: Νεότερες πρώτα</option>
+            <option value="oldest" ${state.viewSort==='oldest'?'selected':''}>Ταξινόμηση: Παλαιότερες πρώτα</option>
+              <option value="newest" ${state.viewSort==='newest'?'selected':''}>Ταξινόμηση: Νεότερες πρώτα</option>
           </select>
           ${renderChangeTypeFilters()}
           <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="pending">⬇ Excel</button>
@@ -3010,7 +3024,8 @@ function renderMembershipView(){
           <select id="in-view-sort" style="margin-left:auto;">
             <option value="priority" ${state.viewSort==='priority'?'selected':''}>Ταξινόμηση: Προτεραιότητα</option>
             <option value="alpha" ${state.viewSort==='alpha'?'selected':''}>Ταξινόμηση: Αλφαβητικά (Α-Ω)</option>
-            <option value="newest" ${state.viewSort==='newest'?'selected':''}>Ταξινόμηση: Νεότερες πρώτα</option>
+            <option value="oldest" ${state.viewSort==='oldest'?'selected':''}>Ταξινόμηση: Παλαιότερες πρώτα</option>
+              <option value="newest" ${state.viewSort==='newest'?'selected':''}>Ταξινόμηση: Νεότερες πρώτα</option>
           </select>
           <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="m-pending">⬇ Excel</button>
           <button class="btn btn-sm btn-quiet" data-action="print-view">🖨 Λήψη για εκτύπωση</button>
