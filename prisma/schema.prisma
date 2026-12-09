@@ -38,6 +38,8 @@ model Entry {
   isVulnerable        Boolean   @default(false) // "νέο μέλος" only — ευάλωτος καταναλωτής
   isDistrictHeating   Boolean   @default(false) // "νέο μέλος" only — τηλεθέρμανση
   isArvi              Boolean   @default(false) // "νέο μέλος" only — ΑΡΒΗ
+  isUrgent            Boolean   @default(false) // any request — immediate priority: always listed before the others (#1, #2…)
+  isNetBilling        Boolean   @default(false) // "νέο μέλος" only — net billing
   changeTypes         String[]  @default([]) // "change" only — είδος αλλαγής (πολλαπλή επιλογή)
   changeTypeOther     String?   // free text for the "Άλλο" change type option
   supplyType          String?   // "νέο μέλος" only — είδος παροχής (οικιακή/επαγγελματική/αγροτική)

@@ -502,15 +502,36 @@ function supplyTypeLabel(e){
 // change types so it OR-combines with them the same way.
 // The "Φίλτρο" menu exists only in ΟΛΑ, ΟΛΑ ΤΑ ΕΡΓΑ and the project tabs — not in
 // ΕΛΕΓΧΟΣ ΠΕΡΙΣΣΕΥΜΑΤΟΣ / ΣΥΜΨΗΦΙΣΜΟΥ, ΑΛΛΟ or ΝΕΑ ΜΕΛΗ (a leftover selection is ignored there).
+// Each tab offers only the options of its own registration form, plus "Άμεση προτεραιότητα"
+// (every form); "Net billing" exists only for new members, so only ΟΛΑ (which includes them).
+function typeFilterOptions(scopeId){
+  if(scopeId === OTHER_ID) return [{id:'urgent', label:'ΑΜΕΣΗ ΠΡΟΤΕΡΑΙΟΤΗΤΑ'}];
+  return [
+    {id:'partial_status', label:'ΜΕΡΙΚΗ ΟΛΟΚΛΗΡΩΣΗ'},
+    ...CHANGE_TYPES,
+    {id:'urgent', label:'ΑΜΕΣΗ ΠΡΟΤΕΡΑΙΟΤΗΤΑ'},
+    ...(scopeId === EVERY_ID ? [{id:'net_billing', label:'NET BILLING'}] : []),
+  ];
+}
 function typeFilterAvailable(){
-  return state.page === 'view' && !CHECK_TABS.some(t => t.id === state.currentProject) && state.currentProject !== OTHER_ID;
+  return state.page === 'view';
+}
+// Selected values that exist in the current tab (a leftover from another tab is ignored).
+function activeTypeFilter(){
+  if(!typeFilterAvailable()) return [];
+  const ok = new Set(typeFilterOptions(state.currentProject).map(o => o.id));
+  return state.changeTypeFilter.filter(v => ok.has(v));
 }
 function typeFilterActive(){
-  return typeFilterAvailable() && state.changeTypeFilter.length > 0;
+  return activeTypeFilter().length > 0;
 }
 function entryMatchesChangeTypeFilter(e){
-  if(!typeFilterActive()) return true;
-  return state.changeTypeFilter.some(v => v === 'partial_status' ? e.status === 'partial' : (e.changeTypes||[]).includes(v));
+  const sel = activeTypeFilter();
+  if(!sel.length) return true;
+  return sel.some(v => v === 'partial_status' ? e.status === 'partial'
+    : v === 'urgent' ? !!e.isUrgent
+    : v === 'net_billing' ? !!e.isNetBilling
+    : (e.changeTypes||[]).includes(v));
 }
 
 const ALL_ID = 'all-projects';      // "ΟΛΑ ΤΑ ΕΡΓΑ" — the real projects only
@@ -596,6 +617,8 @@ const state = {
   mFilterHeating: false,
   mFilterArvi: false,
   mFilterPartial: false,
+  mFilterUrgent: false,
+  mFilterNetBilling: false,
   changeTypeFilter: [], // "change" view — selected change-type ids to filter by (OR'd together)
   changeTypeMenuOpen: false,
 };
@@ -640,7 +663,7 @@ function renderName(obj){
 const EXPORT_CORE_COLUMNS = new Set(['Σειρά προτεραιότητας','Ημερομηνία αιτήματος','Επώνυμο','Όνομα','ΑΦΜ','Αριθμός Παροχής','Έργο','Κατάσταση','Περιγραφή','Στοιχεία επικοινωνίας']);
 
 function entryFlagsLabel(e){
-  return [e.isVulnerable && 'Ευάλωτος καταναλωτής', e.isDistrictHeating && 'Τηλεθέρμανση', e.isArvi && 'Άρβη'].filter(Boolean).join(', ');
+  return [e.isVulnerable && 'Ευάλωτος καταναλωτής', e.isDistrictHeating && 'Τηλεθέρμανση', e.isArvi && 'Άρβη', e.isNetBilling && 'Net billing'].filter(Boolean).join(', ');
 }
 
 function partialNotesOf(e){
@@ -662,6 +685,7 @@ function entryToExportRow(e, opts={}){
   row['Είδος αλλαγής'] = isMembership ? '' : changeTypesLabel(e);
   row['Είδος παροχής'] = isMembership ? supplyTypeLabel(e) : '';
   row['Ιδιότητες'] = isMembership ? entryFlagsLabel(e) : '';
+  row['Άμεση προτεραιότητα'] = e.isUrgent ? 'ΝΑΙ' : '';
   row['Κατάσταση'] = STATUS_LABEL[e.status] || e.status;
   row['Περιγραφή'] = e.description || '';
   row['Στοιχεία επικοινωνίας'] = e.contactInfo || '';
@@ -681,6 +705,13 @@ function dropEmptyColumns(rows){
   if(!rows.length) return rows;
   const keep = Object.keys(rows[0]).filter(k => EXPORT_CORE_COLUMNS.has(k) || rows.some(r => r[k] !== '' && r[k] != null));
   return rows.map(r => Object.fromEntries(keep.map(k => [k, r[k]])));
+}
+
+// Order of every priority list: requests marked "Άμεση προτεραιότητα" first, then by date
+// (oldest first) inside each group. #1, #2… are simply the positions in that order.
+function cmpPriorityEntries(a, b){
+  if(!!a.isUrgent !== !!b.isUrgent) return a.isUrgent ? -1 : 1;
+  return a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
 }
 
 // Priority number (#N as shown in the view) of every pending/partial entry in a scope.
@@ -706,14 +737,13 @@ function ownNumberedScope(scopeId){ return scopeId === ALL_ID || scopeId === EVE
 function numberedPending(scopeId){
   const own = ownNumberedScope(scopeId);
   const rows = pendingInScope(scopeId).map((row,i) => ({...row, priority: own ? entryPriority(row.e, row.projectId) : i+1}));
-  if(own) rows.sort((a,b)=> ((a.priority||1e9) - (b.priority||1e9)) || (a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0));
+  if(own) rows.sort((a,b)=> ((a.priority||1e9) - (b.priority||1e9)) || cmpPriorityEntries(a.e, b.e));
   return rows;
 }
 
 // Priority of pending membership requests, as shown in "Αιτήματα νέων μελών".
 function membershipPendingSorted(){
-  return (state.entries[MEMBERSHIP_BUCKET]||[]).filter(e => e.status === 'pending')
-    .sort((a,b)=> a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  return (state.entries[MEMBERSHIP_BUCKET]||[]).filter(e => e.status === 'pending').sort(cmpPriorityEntries);
 }
 
 function contactToExportRow(r){
@@ -917,6 +947,7 @@ function printEntryRows(title, rows){
       ['Είδος αλλαγής', isMembership ? '' : changeTypesLabel(e)],
       ['Είδος παροχής', isMembership ? supplyTypeLabel(e) : ''],
       ['Ιδιότητες', isMembership ? entryFlagsLabel(e) : ''],
+      ['Άμεση προτεραιότητα', e.isUrgent ? 'ΝΑΙ' : ''],
       ['Σε εκκρεμότητα', isStale(e) ? `${monthsActive(e)} μήνες` : ''],
       ['Καταχωρήθηκε από', e.createdByEmail ? creatorLabel(e.createdByEmail) : ''],
       ['Συνημμένο', e.fileName],
@@ -1208,6 +1239,8 @@ function rowToEntry(row){
     isVulnerable: !!row.isVulnerable,
     isDistrictHeating: !!row.isDistrictHeating,
     isArvi: !!row.isArvi,
+    isUrgent: !!row.isUrgent,
+    isNetBilling: !!row.isNetBilling,
     changeTypes: row.changeTypes || [],
     changeTypeOther: row.changeTypeOther || '',
     supplyType: row.supplyType || '',
@@ -1500,7 +1533,7 @@ function currentEntries(){
   return state.entries[state.currentProject] || [];
 }
 
-async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNumber, contactInfo, contactPersonName, description, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi){
+async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNumber, contactInfo, contactPersonName, description, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling){
   if(state.entries[bucketId] === undefined){
     await loadEntries(bucketId);
   }
@@ -1515,6 +1548,8 @@ async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNu
     isVulnerable: isMembership ? !!isVulnerable : false,
     isDistrictHeating: isMembership ? !!isDistrictHeating : false,
     isArvi: isMembership ? !!isArvi : false,
+    isUrgent: !!isUrgent,
+    isNetBilling: isMembership ? !!isNetBilling : false,
     changeTypes: isMembership ? [] : (changeTypes || []),
     changeTypeOther: isMembership ? '' : (changeTypeOther || ''),
     supplyType: isMembership ? (supplyType || '') : ''
@@ -1533,6 +1568,7 @@ async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNu
         contactPersonName: entry.contactPersonName, description: entry.description,
         fileUrl: entry.fileUrl, fileName: entry.fileName, isVulnerable: entry.isVulnerable,
         isDistrictHeating: entry.isDistrictHeating, isArvi: entry.isArvi,
+        isUrgent: entry.isUrgent, isNetBilling: entry.isNetBilling,
         changeTypes: entry.changeTypes, changeTypeOther: entry.changeTypeOther,
         supplyType: entry.supplyType
       })
@@ -2061,9 +2097,13 @@ function renderEntry(e, projectId, priority, opts={}){
   const districtHeatingBadge = e.isDistrictHeating
     ? `<span class="badge-partial" style="color:var(--accent-dark); background:var(--accent-soft); border-color:var(--accent);">🔥 Τηλεθέρμανση</span>`
     : '';
-  const arviBadge = e.isArvi
+  const arviBadge = (e.isArvi
     ? `<span class="badge-partial" style="color:var(--teal); background:var(--teal-bg); border-color:var(--teal);">Άρβη</span>`
-    : '';
+    : '') + (e.isNetBilling
+    ? `<span class="badge-partial" style="color:var(--accent-dark); background:var(--accent-soft); border-color:var(--accent);">Net billing</span>`
+    : '') + (e.isUrgent
+    ? `<span class="badge-partial" style="color:#fff; background:var(--danger); border-color:var(--danger); font-weight:700;">🚨 ΑΜΕΣΗ ΠΡΟΤΕΡΑΙΟΤΗΤΑ</span>`
+    : '');
 
   if(state.editingEntryId === e.id && state.editingEntryProjectId === projectId){
     const {last, first} = nameParts(e);
@@ -2110,9 +2150,9 @@ function renderEntry(e, projectId, priority, opts={}){
           </div>
         </div>` : ''}
         <div class="field"><label>Περιγραφή αλλαγής</label><textarea id="edit-desc" rows="2">${esc(e.description)}</textarea></div>
-        ${e.type === 'membership' ? `
         <div class="field">
           <div class="checkbox-group">
+            ${e.type === 'membership' ? `
             <label class="checkbox-row">
               <input type="checkbox" id="edit-vulnerable" ${e.isVulnerable?'checked':''}>
               <span>Ευάλωτος καταναλωτής</span>
@@ -2125,8 +2165,16 @@ function renderEntry(e, projectId, priority, opts={}){
               <input type="checkbox" id="edit-arvi" ${e.isArvi?'checked':''}>
               <span>Άρβη</span>
             </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="edit-net-billing" ${e.isNetBilling?'checked':''}>
+              <span>Net billing</span>
+            </label>` : ''}
+            <label class="checkbox-row">
+              <input type="checkbox" id="edit-urgent" ${e.isUrgent?'checked':''}>
+              <span>Άμεση προτεραιότητα</span>
+            </label>
           </div>
-        </div>` : ''}
+        </div>
         <div class="field">
           <label>📎 Επισυναπτόμενο αρχείο</label>
           ${e.fileUrl ? `
@@ -2216,13 +2264,12 @@ function scopeEntries(scopeId){
 function pendingInScope(scopeId){
   return scopeEntries(scopeId)
     .filter(({e}) => e.status==='pending' || e.status==='partial')
-    .sort((a,b)=> a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0);
+    .sort((a,b)=> cmpPriorityEntries(a.e, b.e));
 }
 
 function getPendingSorted(scopeId){
   if(scopeId === MEMBERSHIP_BUCKET){
-    return (state.entries[scopeId]||[]).filter(e=>e.status==='pending' || e.status==='partial')
-      .sort((a,b)=> a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+    return (state.entries[scopeId]||[]).filter(e=>e.status==='pending' || e.status==='partial').sort(cmpPriorityEntries);
   }
   return pendingInScope(scopeId).map(x => x.e);
 }
@@ -2248,9 +2295,13 @@ function renderSearchResult(e, proj, priority){
   const districtHeatingBadge = e.isDistrictHeating
     ? `<span class="badge-partial" style="color:var(--accent-dark); background:var(--accent-soft); border-color:var(--accent);">🔥 Τηλεθέρμανση</span>`
     : '';
-  const arviBadge = e.isArvi
+  const arviBadge = (e.isArvi
     ? `<span class="badge-partial" style="color:var(--teal); background:var(--teal-bg); border-color:var(--teal);">Άρβη</span>`
-    : '';
+    : '') + (e.isNetBilling
+    ? `<span class="badge-partial" style="color:var(--accent-dark); background:var(--accent-soft); border-color:var(--accent);">Net billing</span>`
+    : '') + (e.isUrgent
+    ? `<span class="badge-partial" style="color:#fff; background:var(--danger); border-color:var(--danger); font-weight:700;">🚨 ΑΜΕΣΗ ΠΡΟΤΕΡΑΙΟΤΗΤΑ</span>`
+    : '');
   const openButton = e.type === 'membership'
     ? `<button class="btn btn-sm btn-quiet" data-action="goto" data-page="membershipView">Άνοιγμα στα αιτήματα ένταξης →</button>`
     : (!inProjectList(e)
@@ -2539,6 +2590,8 @@ function renderStats(){
         <div class="stat-card"><div class="stat-number">${vulnerableCount}</div><div class="stat-label">Ευάλωτοι καταναλωτές</div></div>
         <div class="stat-card"><div class="stat-number">${districtHeatingCount}</div><div class="stat-label">Τηλεθέρμανση</div></div>
         <div class="stat-card"><div class="stat-number">${arviCount}</div><div class="stat-label">Άρβη</div></div>
+        <div class="stat-card"><div class="stat-number">${membershipAll.filter(e=>e.isNetBilling).length}</div><div class="stat-label">Net billing</div></div>
+        <div class="stat-card"><div class="stat-number">${all.concat(membershipAll.map(e=>({e}))).filter(x=>x.e.isUrgent && (x.e.status==='pending'||x.e.status==='partial')).length}</div><div class="stat-label">Εκκρεμή με άμεση προτεραιότητα (όλα)</div></div>
       </div>
 
       <div class="charts-row">
@@ -2798,9 +2851,9 @@ function renderHome(){
           <label for="in-desc">${isMembership ? 'Σημειώσεις αιτήματος' : (isOther ? 'Περιγραφή αιτήματος' : 'Περιγραφή αλλαγής')}</label>
           <textarea id="in-desc" rows="3" placeholder="${isMembership ? 'π.χ. ενδιαφέρεται να μπει με τη νέα του παροχή' : 'π.χ. Αύξηση ισχύος κατά 1kW'}"></textarea>
         </div>
-        ${isMembership ? `
         <div class="field">
           <div class="checkbox-group">
+            ${isMembership ? `
             <label class="checkbox-row">
               <input type="checkbox" id="in-vulnerable">
               <span>Ευάλωτος καταναλωτής</span>
@@ -2813,9 +2866,17 @@ function renderHome(){
               <input type="checkbox" id="in-arvi">
               <span>Άρβη</span>
             </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="in-net-billing">
+              <span>Net billing</span>
+            </label>` : ''}
+            <label class="checkbox-row">
+              <input type="checkbox" id="in-urgent">
+              <span>Άμεση προτεραιότητα</span>
+            </label>
           </div>
-          <div class="field-hint" style="color:var(--ink-soft);">Τσέκαρε ό,τι ισχύει: αν το άτομο εντάσσεται στην κατηγορία ευάλωτων καταναλωτών, είναι σε τηλεθέρμανση ή/και Άρβη.</div>
-        </div>` : ''}
+          <div class="field-hint" style="color:var(--ink-soft);">${isMembership ? 'Τσέκαρε ό,τι ισχύει: ευάλωτος καταναλωτής, τηλεθέρμανση, Άρβη ή/και Net billing. ' : ''}Η «Άμεση προτεραιότητα» βάζει το αίτημα πάνω από όλα τα υπόλοιπα της λίστας (#1).</div>
+        </div>
         <div class="field">
           <label for="in-attachment">📎 Επισύναψη αρχείου <span style="font-weight:400; opacity:.75;">(προαιρετικό — PDF ή εικόνα, έως 4MB)</span></label>
           <input type="file" id="in-attachment" accept="application/pdf,image/*">
@@ -2856,17 +2917,13 @@ function renderViewFilters(searchLabel){
 // or by toggling the button again (see the outside-click handler below).
 function renderChangeTypeFilters(){
   if(!typeFilterAvailable()) return '';
-  const n = state.changeTypeFilter.length;
+  const n = activeTypeFilter().length;
   return `
     <div class="navbtn-dropdown-wrap changetype-filter-wrap" style="position:relative;">
       <button class="btn btn-sm btn-quiet" data-action="toggle-changetype-menu">Φίλτρο${n ? ` (${n})` : ''} ▾</button>
       ${state.changeTypeMenuOpen ? `
         <div class="navbtn-dropdown" style="padding:10px 14px; min-width:280px;">
-          <label class="checkbox-row" style="padding:5px 0;">
-            <input type="checkbox" class="cf-changetype" value="partial_status" ${state.changeTypeFilter.includes('partial_status')?'checked':''}>
-            <span>ΜΕΡΙΚΗ ΟΛΟΚΛΗΡΩΣΗ</span>
-          </label>
-          ${CHANGE_TYPES.map(ct => `
+          ${typeFilterOptions(state.currentProject).map(ct => `
             <label class="checkbox-row" style="padding:5px 0;">
               <input type="checkbox" class="cf-changetype" value="${ct.id}" ${state.changeTypeFilter.includes(ct.id)?'checked':''}>
               <span>${esc(ct.label)}</span>
@@ -2897,7 +2954,7 @@ function isPartialMembership(e){
 }
 
 function membershipAttributeFilterActive(){
-  return state.mFilterVulnerable || state.mFilterHeating || state.mFilterArvi || state.mFilterPartial;
+  return state.mFilterVulnerable || state.mFilterHeating || state.mFilterArvi || state.mFilterPartial || state.mFilterUrgent || state.mFilterNetBilling;
 }
 
 // Multiple checked filters are OR'd together — checking more boxes widens
@@ -2907,6 +2964,8 @@ function membershipEntryMatchesFilters(e){
   return (state.mFilterVulnerable && e.isVulnerable)
     || (state.mFilterHeating && e.isDistrictHeating)
     || (state.mFilterArvi && e.isArvi)
+    || (state.mFilterUrgent && e.isUrgent)
+    || (state.mFilterNetBilling && e.isNetBilling)
     || (state.mFilterPartial && isPartialMembership(e));
 }
 
@@ -3051,7 +3110,9 @@ function renderView(){
     if(state.viewSort === 'alpha'){
       displayList = [...pendingWithPriority].sort((a,b)=> fullName(a.e).localeCompare(fullName(b.e), 'el'));
     } else if(state.viewSort === 'newest'){
-      displayList = [...pendingWithPriority].reverse();
+      displayList = [...pendingWithPriority].sort((a,b)=> a.e.date < b.e.date ? 1 : a.e.date > b.e.date ? -1 : 0);
+    } else if(state.viewSort === 'oldest'){
+      displayList = [...pendingWithPriority].sort((a,b)=> a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0);
     }
 
     const inProject = scopeEntries(state.currentProject).map(x => x.e);
@@ -3129,14 +3190,16 @@ function renderMembershipView(){
   const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || membershipAttributeFilterActive();
   const matches = e => entryMatchesQuery(e, q) && membershipEntryMatchesFilters(e);
 
-  const pending = loaded.filter(e=>e.status==='pending').sort((a,b)=> a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const pending = loaded.filter(e=>e.status==='pending').sort(cmpPriorityEntries);
   const pendingWithPriority = pending.map((e,i) => ({e, priority: i+1})).filter(({e}) => matches(e));
 
   let displayList = pendingWithPriority;
   if(state.viewSort === 'alpha'){
     displayList = [...pendingWithPriority].sort((a,b)=> fullName(a.e).localeCompare(fullName(b.e), 'el'));
   } else if(state.viewSort === 'newest'){
-    displayList = [...pendingWithPriority].reverse();
+    displayList = [...pendingWithPriority].sort((a,b)=> a.e.date < b.e.date ? 1 : a.e.date > b.e.date ? -1 : 0);
+  } else if(state.viewSort === 'oldest'){
+    displayList = [...pendingWithPriority].sort((a,b)=> a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0);
   }
 
   const done = loaded.filter(e=>e.status==='done' && matches(e)).sort((a,b)=> (b.completedDate||'').localeCompare(a.completedDate||''));
@@ -3162,6 +3225,16 @@ function renderMembershipView(){
       <div class="project-sub">${pending.length} εκκρεμ${pending.length===1?'ό':'ή'} · ${done.length} ολοκληρωμέν${done.length===1?'ο':'α'}${deleted.length ? ` · ${deleted.length} διαγραμμέν${deleted.length===1?'ο':'α'}` : ''}</div>
 
       ${renderViewFilters('Αναζήτηση σε αιτήματα νέων μελών')}
+
+      <div style="display:flex; gap:18px; flex-wrap:wrap; align-items:center; margin:-8px 0 20px; font-size:13.5px;">
+        <span class="muted">Εμφάνιση μόνο:</span>
+        <label class="checkbox-row"><input type="checkbox" id="mf-urgent" ${state.mFilterUrgent?'checked':''}> Άμεση προτεραιότητα</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-vulnerable" ${state.mFilterVulnerable?'checked':''}> Ευάλωτοι καταναλωτές</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-heating" ${state.mFilterHeating?'checked':''}> Τηλεθέρμανση</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-arvi" ${state.mFilterArvi?'checked':''}> Άρβη</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-netbilling" ${state.mFilterNetBilling?'checked':''}> Net billing</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-partial" ${state.mFilterPartial?'checked':''}> Μερική ολοκλήρωση</label>
+      </div>
 
       <section class="list-section">
         <div class="section-head">
@@ -3397,6 +3470,10 @@ document.addEventListener('click', async (ev)=>{
       if(districtHeatingEl) fields.isDistrictHeating = districtHeatingEl.checked;
       const arviEl = document.getElementById('edit-arvi');
       if(arviEl) fields.isArvi = arviEl.checked;
+      const netBillingEl = document.getElementById('edit-net-billing');
+      if(netBillingEl) fields.isNetBilling = netBillingEl.checked;
+      const urgentEl = document.getElementById('edit-urgent');
+      if(urgentEl) fields.isUrgent = urgentEl.checked;
       const changeTypeCbs = document.querySelectorAll('.edit-changetype-cb');
       if(changeTypeCbs.length){
         fields.changeTypes = [...changeTypeCbs].filter(cb=>cb.checked).map(cb=>cb.value);
@@ -3470,6 +3547,8 @@ document.addEventListener('click', async (ev)=>{
     const districtHeatingEl = document.getElementById('in-district-heating');
     const isDistrictHeating = !!(districtHeatingEl && districtHeatingEl.checked);
     const isArvi = !!document.getElementById('in-arvi')?.checked;
+    const isNetBilling = !!document.getElementById('in-net-billing')?.checked;
+    const isUrgent = !!document.getElementById('in-urgent')?.checked;
     const changeTypes = isOther ? [] : [...document.querySelectorAll('.in-changetype-cb:checked')].map(el=>el.value);
     const changeTypeOther = changeTypes.includes('other') ? (document.getElementById('in-changetype-other-text')?.value || '').trim().toUpperCase() : '';
     const supplyType = document.querySelector('.in-supplytype-rb:checked')?.value || '';
@@ -3537,7 +3616,7 @@ document.addEventListener('click', async (ev)=>{
       clearFieldErrors(['in-supply', 'in-lastname', 'in-firstname', 'in-afm', 'in-desc']);
     }, 0);
     const {url: fileUrl, name: fileName} = await uploadAttachment(attachmentFile);
-    const entrySaved = await addEntry(bucketId, formType, date, lastName, firstName, afm, supplyNumber, contact, contactName, desc, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi);
+    const entrySaved = await addEntry(bucketId, formType, date, lastName, firstName, afm, supplyNumber, contact, contactName, desc, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling);
     const contactSaved = await addOrUpdateContact(lastName, firstName, afm, contact, contactName, isMembership ? null : projectId);
     const memberSaved = entrySaved ? await saveMemberRow(afm, supplyNumber.trim(), lastName, firstName, contact, isMembership ? 'Αίτημα νέου μέλους' : (proj ? proj.name : '')) : true;
     state.submitting = false;
@@ -3672,6 +3751,14 @@ document.addEventListener('change', (ev)=>{
   }
   if(ev.target.id === 'mf-arvi'){
     state.mFilterArvi = ev.target.checked;
+    render();
+  }
+  if(ev.target.id === 'mf-urgent'){
+    state.mFilterUrgent = ev.target.checked;
+    render();
+  }
+  if(ev.target.id === 'mf-netbilling'){
+    state.mFilterNetBilling = ev.target.checked;
     render();
   }
   if(ev.target.id === 'mf-partial'){
