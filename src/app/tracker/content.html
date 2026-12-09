@@ -439,7 +439,14 @@ const PROJECTS = [
   {id:'a-minoa-aroania',   letter:'Α', name:'Α ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'done'},
   {id:'b-minoa-aroania',   letter:'Β', name:'Β ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'mustard'},
   {id:'g-minoa-aroania',   letter:'Γ', name:'Γ ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'partial'},
+  // Special category "ΑΛΛΟ": requests that belong to no project and need no
+  // change type. Stored like a project (projectId = OTHER_ID) but shown as its
+  // own sidebar tab after the check tabs, never among the project tabs.
+  {id:'other-requests',    letter:'Α', name:'ΑΛΛΟ',               color:'all'},
 ];
+const OTHER_ID = 'other-requests';
+// Real projects only (membership enrolment, project tabs, per-project stats).
+const REAL_PROJECTS = PROJECTS.filter(p => p.id !== OTHER_ID);
 
 // "change" requests only — checkbox options for the kind of change being
 // requested. 'other' is special: it comes with a free-text field instead
@@ -728,7 +735,7 @@ function exportXlsx(target){
     const rows = matching.map(({e, projectId}) =>
       entryToExportRow(e, {project: projName(projectId), withPriority: !status, priority: pmap.get(e.id)}));
     const what = target === 'all-pending' ? 'Εκκρεμότητες' : target === 'all-done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
-    const label = tab ? `${tab.name} - ${what}` : `${what} όλων των έργων`;
+    const label = tab ? `${tab.name} - ${what}` : `ΟΛΑ - ${what}`;
     downloadXlsx(`${label}.xlsx`, label, dropEmptyColumns(rows));
   }
   else if(target === 'm-pending' || target === 'm-done' || target === 'm-deleted'){
@@ -866,7 +873,7 @@ function printCurrentPending(){
   } else if(isMultiScope(state.currentProject)){
     const tab = CHECK_TABS.find(t => t.id === state.currentProject);
     const combined = pendingInScope(state.currentProject).map((row,i) => ({e: row.e, priority: i+1, projLabel: (PROJECTS.find(p=>p.id===row.projectId)||{}).name}));
-    printEntryRows(`Εκκρεμότητες — ${tab ? tab.name : 'Όλα τα έργα'}`, combined.filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e))));
+    printEntryRows(`Εκκρεμότητες — ${tab ? tab.name : 'ΟΛΑ'}`, combined.filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e))));
   } else {
     const proj = PROJECTS.find(p=>p.id===state.currentProject);
     const rows = getPendingSorted(state.currentProject).map((e,i) => ({e, priority: i+1, projLabel: proj.name}))
@@ -1734,7 +1741,7 @@ function renderEntry(e, projectId, priority, opts={}){
   }
   let membershipCompleteBox = '';
   if(e.type === 'membership' && state.membershipCompleteId === e.id){
-    const projectOptions = PROJECTS.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    const projectOptions = REAL_PROJECTS.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
     const cl = e.membershipChecklist || {};
     const allChecked = !!(cl.account && cl.afm && cl.application && cl.agreement);
     membershipCompleteBox = `
@@ -1801,7 +1808,7 @@ function renderEntry(e, projectId, priority, opts={}){
           <div class="field"><label>Στοιχεία επικοινωνίας <span style="font-weight:400; opacity:.75;">(προαιρετικό)</span></label><input type="text" id="edit-contact" value="${esc(e.contactInfo||'')}"></div>
           <div class="field"><label>Επικοινωνία με</label><input type="text" id="edit-contact-name" value="${esc(e.contactPersonName||'')}"></div>
         </div>
-        ${e.type !== 'membership' ? `
+        ${(e.type !== 'membership' && e.projectId !== OTHER_ID) ? `
         <div class="field">
           <label>Είδος αλλαγής <span style="font-weight:400; opacity:.75;">(μπορείς να επιλέξεις παραπάνω από ένα)</span></label>
           <div class="checkbox-group">
@@ -1919,7 +1926,8 @@ function scopeEntries(scopeId){
   const projs = isMultiScope(scopeId) ? PROJECTS : PROJECTS.filter(p => p.id === scopeId);
   const out = [];
   projs.forEach(p => (state.entries[p.id]||[]).forEach(e => {
-    if(isCheck ? checkTabsOf(e).includes(scopeId) : inProjectList(e)) out.push({e, projectId: p.id});
+    // "ΟΛΑ" shows everything, including entries that live in a check tab.
+    if(isCheck ? checkTabsOf(e).includes(scopeId) : (scopeId === ALL_ID || inProjectList(e))) out.push({e, projectId: p.id});
   }));
   return out;
 }
@@ -1997,7 +2005,7 @@ function renderSearch(){
 
   let resultsHtml = '';
   if(!q){
-    resultsHtml = `<div class="empty-state">Γράψε ονοματεπώνυμο, ΑΦΜ ή αριθμό αναφοράς για να δεις τα αιτήματά του, σε όλα τα έργα και στα αιτήματα ένταξης.</div>`;
+    resultsHtml = `<div class="empty-state">Γράψε ονοματεπώνυμο, ΑΦΜ ή αριθμό αναφοράς για να δεις τα αιτήματά του, σε όλες τις καρτέλες και στα αιτήματα ένταξης.</div>`;
   } else if(stillLoading){
     resultsHtml = `<div class="empty-state">Φόρτωση…</div>`;
   } else {
@@ -2030,7 +2038,7 @@ function renderSearch(){
 
   return `
     <div class="home-wrap">
-      <div class="kicker">Αναζήτηση σε όλα τα έργα</div>
+      <div class="kicker">Αναζήτηση σε όλες τις καρτέλες</div>
       <h2>Αναζήτηση αιτήματος</h2>
       <div class="reg-form" style="margin-bottom:24px;">
         <div class="field" style="margin-bottom:0;">
@@ -2150,8 +2158,8 @@ function renderStats(){
   const districtHeatingCount = membershipAll.filter(e=>e.isDistrictHeating).length;
   const arviCount = membershipAll.filter(e=>e.isArvi).length;
 
-  const maxEnrolledPerProject = Math.max(1, ...PROJECTS.map(p => membershipDone.filter(e=>e.projectId===p.id).length));
-  const enrolledBars = PROJECTS.map(p => {
+  const maxEnrolledPerProject = Math.max(1, ...REAL_PROJECTS.map(p => membershipDone.filter(e=>e.projectId===p.id).length));
+  const enrolledBars = REAL_PROJECTS.map(p => {
     const count = membershipDone.filter(e=>e.projectId===p.id).length;
     const cw = TAB_COLORWAYS[p.color];
     const pct = Math.round((count / maxEnrolledPerProject) * 100);
@@ -2424,7 +2432,7 @@ function renderHome(){
           <div class="field-hint" id="supply-hint" style="display:none;">Ο αριθμός παροχής έχει έως 11 ψηφία — δεν μπαίνουν άλλα.</div>
         </div>
         <div class="field">
-          <label for="in-project">Έργο${isMembership ? ' <span style="font-weight:400; opacity:.75;">(αποφασίζεται κατά την ένταξη)</span>' : ''}</label>
+          <label for="in-project">Έργο${isMembership ? ' <span style="font-weight:400; opacity:.75;">(αποφασίζεται κατά την ένταξη)</span>' : ' <span style="font-weight:400; opacity:.75;">(ή «ΑΛΛΟ» αν δεν ανήκει σε έργο)</span>'}</label>
           <select id="in-project" ${isMembership ? 'disabled' : ''}>${optionsHtml}</select>
         </div>
         <div class="reg-row2">
@@ -2461,7 +2469,7 @@ function renderHome(){
           </div>
         </div>
         ${!isMembership ? `
-        <div class="field">
+        <div class="field" id="in-changetype-field" style="${state.homeSelectedProject===OTHER_ID?'display:none;':''}">
           <label>Είδος αλλαγής <span style="font-weight:400; opacity:.75;">(μπορείς να επιλέξεις παραπάνω από ένα)</span></label>
           <div class="checkbox-group">
             ${CHANGE_TYPES.map(ct => `
@@ -2625,12 +2633,12 @@ function renderView(){
     : '';
   const allTabHtml = `
       <button class="tab ${state.currentProject===ALL_ID?'active':''}" data-action="switch" data-id="${ALL_ID}"${allTabStyle}>
-        <span class="letter">Σ</span>
-        <span>Όλα τα έργα</span>
+        <span class="letter">Ο</span>
+        <span>ΟΛΑ</span>
         <span class="count ${allPendingCount>0?'has-items':''}">${allPendingCount}</span>
       </button>`;
 
-  const tabsHtml = allTabHtml + PROJECTS.map(p=>{
+  const tabsHtml = allTabHtml + REAL_PROJECTS.map(p=>{
     const list = state.entries[p.id];
     const pendingCount = list ? pendingInScope(p.id).length : null;
     const active = p.id === state.currentProject;
@@ -2653,7 +2661,19 @@ function renderView(){
         <span>${esc(t.name)}</span>
         ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
       </button>`;
-  }).join('');
+  }).join('') + (()=>{
+    const t = PROJECTS.find(p => p.id === OTHER_ID);
+    const active = t.id === state.currentProject;
+    const cw = TAB_COLORWAYS.all;
+    const style = active ? ` style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};"` : '';
+    const count = state.entries[t.id] ? pendingInScope(t.id).length : null;
+    return `
+      <button class="tab ${active?'active':''}" data-action="switch" data-id="${t.id}"${style}>
+        <span class="letter">${t.letter}</span>
+        <span>${esc(t.name)}</span>
+        ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
+      </button>`;
+  })();
 
   let mainHtml = '';
 
@@ -2684,7 +2704,7 @@ function renderView(){
       const pendingHtml = displayList.length
         ? displayList.map(({e, projectId, priority}) => renderEntry(e, projectId, priority, {showProject:true})).join('')
         : (hasFilter ? `<div class="empty-state">Καμία εκκρεμότητα δεν ταιριάζει με τα φίλτρα${q ? ` ("${esc(state.viewSearchQuery.trim())}")` : ''}.</div>`
-             : `<div class="empty-state">${checkTab ? 'Δεν υπάρχουν εκκρεμότητες σε αυτή την καρτέλα.<br>Εμφανίζονται εδώ τα αιτήματα αλλαγής που έχουν το είδος «' + esc(checkTab.name) + '».' : 'Δεν υπάρχουν εκκρεμότητες σε κανένα έργο.'}</div>`);
+             : `<div class="empty-state">${checkTab ? 'Δεν υπάρχουν εκκρεμότητες σε αυτή την καρτέλα.<br>Εμφανίζονται εδώ τα αιτήματα αλλαγής που έχουν το είδος «' + esc(checkTab.name) + '».' : 'Δεν υπάρχουν εκκρεμότητες.'}</div>`);
 
       const partialCount = combinedPending.filter(({e})=>e.status==='partial').length;
 
@@ -2697,15 +2717,15 @@ function renderView(){
         : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αλλαγή.</div>`);
 
       mainHtml = `
-        <div class="project-title">${checkTab ? esc(checkTab.name) : 'Όλα τα έργα'}</div>
+        <div class="project-title">${checkTab ? esc(checkTab.name) : 'ΟΛΑ'}</div>
         <div class="project-sub">${combinedPending.length} εκκρεμότητ${combinedPending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''} · ${combinedDone.length} ολοκληρωμέν${combinedDone.length===1?'η':'ες'}${combinedDeleted.length ? ` · ${combinedDeleted.length} διαγραμμέν${combinedDeleted.length===1?'η':'ες'}` : ''}</div>
 
-        ${renderViewFilters(checkTab ? 'Αναζήτηση σε αυτή την καρτέλα' : 'Αναζήτηση σε όλα τα έργα')}
+        ${renderViewFilters(checkTab ? 'Αναζήτηση σε αυτή την καρτέλα' : 'Αναζήτηση σε όλες τις καρτέλες')}
 
         <section class="list-section">
           <div class="section-head">
             <h2>Εκκρεμότητες</h2>
-            <span class="muted">${checkTab ? 'παλαιότερη πρώτη, από όλα τα έργα — το έργο φαίνεται σε κάθε αίτημα' : 'παλαιότερη πρώτη, από όλα τα έργα'}</span>
+            <span class="muted">${checkTab ? 'παλαιότερη πρώτη, από όλα τα έργα — το έργο φαίνεται σε κάθε αίτημα' : 'παλαιότερη πρώτη, από όλες τις καρτέλες'}</span>
             <select id="in-view-sort" style="margin-left:auto;">
               <option value="priority" ${state.viewSort==='priority'?'selected':''}>Ταξινόμηση: Προτεραιότητα</option>
               <option value="alpha" ${state.viewSort==='alpha'?'selected':''}>Ταξινόμηση: Αλφαβητικά (Α-Ω)</option>
@@ -2753,7 +2773,7 @@ function renderView(){
     const pendingHtml = displayList.length
       ? displayList.map(({e, priority}) => renderEntry(e, state.currentProject, priority)).join('')
       : (hasFilter ? `<div class="empty-state">Καμία εκκρεμότητα δεν ταιριάζει με τα φίλτρα${q ? ` ("${esc(state.viewSearchQuery.trim())}")` : ''}.</div>`
-           : `<div class="empty-state">Δεν υπάρχουν εκκρεμότητες για αυτό το έργο.<br>Πήγαινε στην "Καταχώρηση" για να προσθέσεις.</div>`);
+           : `<div class="empty-state">Δεν υπάρχουν εκκρεμότητες ${state.currentProject===OTHER_ID ? 'στην καρτέλα ΑΛΛΟ' : 'για αυτό το έργο'}.<br>Πήγαινε στην "Καταχώρηση" για να προσθέσεις.</div>`);
 
     const partialCount = pending.filter(e=>e.status==='partial').length;
 
@@ -3166,7 +3186,7 @@ document.addEventListener('click', async (ev)=>{
     const districtHeatingEl = document.getElementById('in-district-heating');
     const isDistrictHeating = !!(districtHeatingEl && districtHeatingEl.checked);
     const isArvi = !!document.getElementById('in-arvi')?.checked;
-    const changeTypes = [...document.querySelectorAll('.in-changetype-cb:checked')].map(el=>el.value);
+    const changeTypes = projectId === OTHER_ID ? [] : [...document.querySelectorAll('.in-changetype-cb:checked')].map(el=>el.value);
     const changeTypeOther = changeTypes.includes('other') ? (document.getElementById('in-changetype-other-text')?.value || '').trim().toUpperCase() : '';
     const supplyType = document.querySelector('.in-supplytype-rb:checked')?.value || '';
 
@@ -3378,6 +3398,15 @@ document.addEventListener('change', (ev)=>{
     }
   }
   if(ev.target.id === 'in-project'){
+    const ctf = document.getElementById('in-changetype-field');
+    if(ctf){
+      const isOther = ev.target.value === OTHER_ID;
+      ctf.style.display = isOther ? 'none' : '';
+      if(isOther){
+        document.querySelectorAll('.in-changetype-cb').forEach(cb => cb.checked = false);
+        const cto = document.getElementById('in-changetype-other-text'); if(cto){ cto.value=''; cto.style.display='none'; }
+      }
+    }
     updateDupWarning();
   }
   if(ev.target.classList.contains('mc-check') || ev.target.id === 'mc-project'){
