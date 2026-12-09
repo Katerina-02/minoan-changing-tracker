@@ -183,7 +183,8 @@
   .tab .letter{
     width:26px; height:26px; flex-shrink:0;
     border-radius:50%;
-    border:1.5px solid currentColor;
+    border:1.5px solid var(--tab-c, currentColor);
+    color:var(--tab-c, inherit);
     display:flex; align-items:center; justify-content:center;
     font-family:'IBM Plex Serif', serif;
     font-size:13px;
@@ -434,15 +435,15 @@
 
 <script>
 const PROJECTS = [
-  {id:'a-minoa-energiaki', letter:'Α', name:'Α ΜΙΝΩΑ ΕΝΕΡΓΕΙΑΚΗ', color:'blue'},
-  {id:'b-minoa-energiaki', letter:'Β', name:'Β ΜΙΝΩΑ ΕΝΕΡΓΕΙΑΚΗ', color:'teal'},
-  {id:'a-minoa-aroania',   letter:'Α', name:'Α ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'done'},
-  {id:'b-minoa-aroania',   letter:'Β', name:'Β ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'mustard'},
-  {id:'g-minoa-aroania',   letter:'Γ', name:'Γ ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'partial'},
+  {id:'a-minoa-energiaki', letter:'Α', name:'Α ΜΙΝΩΑ ΕΝΕΡΓΕΙΑΚΗ', color:'r2'},
+  {id:'b-minoa-energiaki', letter:'Β', name:'Β ΜΙΝΩΑ ΕΝΕΡΓΕΙΑΚΗ', color:'r3'},
+  {id:'a-minoa-aroania',   letter:'Α', name:'Α ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'r4'},
+  {id:'b-minoa-aroania',   letter:'Β', name:'Β ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'r5'},
+  {id:'g-minoa-aroania',   letter:'Γ', name:'Γ ΜΙΝΩΑ ΑΡΟΑΝΙΑ',   color:'r6'},
   // Special category "ΑΛΛΟ": requests that belong to no project and need no
   // change type. Stored like a project (projectId = OTHER_ID) but shown as its
   // own sidebar tab after the check tabs, never among the project tabs.
-  {id:'other-requests',    letter:'Α', name:'ΑΛΛΟ',               color:'all'},
+  {id:'other-requests',    letter:'Α', name:'ΑΛΛΟ',               color:'r9'},
 ];
 const OTHER_ID = 'other-requests';
 // Real projects only (membership enrolment, project tabs, per-project stats).
@@ -512,7 +513,7 @@ const SCOPE_NAMES = {[ALL_ID]:'ΟΛΑ ΤΑ ΕΡΓΑ', [EVERY_ID]:'ΟΛΑ'};
 const MEMBERSHIP_BUCKET = 'membership-requests';
 // Stands in for a real project when rendering a membership request in a
 // context (search results) that expects a {id, name, color} project.
-const MEMBERSHIP_PSEUDO_PROJECT = {id: MEMBERSHIP_BUCKET, letter: 'Μ', name: 'Αίτημα ένταξης', color: 'all'};
+const MEMBERSHIP_PSEUDO_PROJECT = {id: MEMBERSHIP_BUCKET, letter: 'Μ', name: 'Αίτημα ένταξης', color: 'blue'};
 
 // Filled in server-side (see src/app/tracker/route.ts) with the logged-in user's name/email.
 const CURRENT_USER = {"name":"","email":""};
@@ -525,18 +526,30 @@ const TAB_COLORWAYS = {
   mustard: {c:'var(--mustard)',soft:'var(--mustard-bg)',   dark:'var(--mustard)'},
   all:     {c:'var(--ink)',    soft:'var(--line)',         dark:'var(--ink)'},
 };
+// 10 tab hues r0…r9 sampled evenly along the top ribbon (blue → green → orange),
+// in sidebar order: ΟΛΑ, ΟΛΑ ΤΑ ΕΡΓΑ, 5 projects, 2 check tabs, ΑΛΛΟ.
+(function(){
+  const stops = [[215,80,48],[150,73,35],[28,92,50]]; // ribbon blue, green, orange as h,s,l
+  for(let i=0;i<10;i++){
+    const t = i/9;
+    const [a,b,u] = t <= .5 ? [stops[0],stops[1],t/.5] : [stops[1],stops[2],(t-.5)/.5];
+    const h = Math.round(a[0]+(b[0]-a[0])*u), s = Math.round(a[1]+(b[1]-a[1])*u), l = Math.round(a[2]+(b[2]-a[2])*u);
+    TAB_COLORWAYS['r'+i] = {c:`hsl(${h} ${s}% ${l}%)`, soft:`hsl(${h} ${Math.min(s,70)}% 94%)`, dark:`hsl(${h} ${s}% ${Math.max(l-14,22)}%)`};
+  }
+})();
 
 const state = {
   page: 'home',              // 'home' | 'view' | 'membershipView' | 'search' | 'contacts' | 'stats' | 'account'
   homeFormType: 'change',    // 'change' | 'membership' — which form is showing on the Καταχώρηση page
   homeSelectedProject: PROJECTS[0].id,
-  currentProject: PROJECTS[0].id,   // used by the view page; can also be ALL_ID
+  currentProject: EVERY_ID,   // used by the view page: a project id, ALL_ID, EVERY_ID or a special tab (default: ΟΛΑ)
   entries: {},                // projectId -> array | undefined (not loaded yet); membership requests live under MEMBERSHIP_BUCKET
   loading: {},
   viewMenuOpen: false,        // "Προβολή αιτημάτων" dropdown (Αιτήματα αλλαγών / Αιτήματα νέων μελών)
   profileMenuOpen: false,     // profile dropdown (Αλλαγή κωδικού / Αποσύνδεση)
   membershipCompleteId: null, // id of the membership request currently showing the "Ολοκλήρωση ένταξης" panel
   contacts: undefined,        // array | undefined (not loaded yet)
+  members: undefined,         // member database rows | undefined (not loaded) | null (load failed)
   users: undefined,           // email -> name map | undefined (not loaded yet)
   contactsLoading: false,
   deletingId: null,
@@ -1277,6 +1290,112 @@ function contactValueType(v){
   return v.includes('@') ? 'email' : 'phone';
 }
 
+/* ---------- member database (imported list + rows added at registration) ---------- */
+
+async function loadMembers(){
+  try{
+    const res = await fetch('/api/members', {cache: 'no-store'});
+    if(!res.ok) throw new Error('load failed');
+    state.members = await res.json();
+  }catch(err){
+    if(state.members === undefined) state.members = null; // null = could not load, checks are skipped
+  }
+}
+
+const normStr = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
+
+// Phones (digits only) and emails found in a free-text contact value.
+function contactTokens(text){
+  const out = new Set();
+  let rest = String(text||'');
+  (rest.match(/[^\s,;\/|]+@[^\s,;\/|]+/g) || []).forEach(m => out.add(m.toLowerCase().replace(/[.,;]+$/,'')));
+  rest = rest.replace(/[^\s,;\/|]+@[^\s,;\/|]+/g, ' ');
+  const addPhone = p => {
+    let d = p.replace(/\D/g,'');
+    d = d.replace(/^(0030|30)(?=\d{10}$)/,'');
+    if(d.length >= 7) out.add(d);
+  };
+  rest.split(/[,;\/|]+/).forEach(piece => {
+    if(piece.replace(/\D/g,'').length <= 12) addPhone(piece);
+    else piece.split(/\s+/).forEach(addPhone);
+  });
+  return out;
+}
+
+function memberTokens(m){
+  return contactTokens([m.phone1, m.phone2, m.email].filter(Boolean).join(' , '));
+}
+
+function memberName(m){ return `${m.lastName||''} ${m.firstName||''}`.trim(); }
+
+// The contact value worth auto-filling: a mobile if there is one, else any phone, else the email.
+function preferredMemberContact(m){
+  const phones = [m.phone1, m.phone2].filter(Boolean);
+  const mobile = phones.find(p => /^(\+?30)?\s*69\d/.test(p.replace(/[\s-]/g,'')));
+  return mobile || phones[0] || m.email || '';
+}
+
+// Everything that differs from what the database already knows. Empty = nothing new.
+function memberWarnings(afm, supply, last, first, contactText){
+  const M = state.members;
+  if(!M) return [];
+  const w = [];
+  const byAfm = afm ? M.filter(m => m.afm === afm) : [];
+  const bySupply = supply ? M.filter(m => m.supplyNumber === supply) : [];
+
+  if(byAfm.length && supply && !byAfm.some(m => m.supplyNumber === supply)){
+    const sups = [...new Set(byAfm.map(m => m.supplyNumber).filter(Boolean))];
+    w.push(`Το ΑΦΜ ${afm} (${memberName(byAfm[0])}) υπάρχει στη βάση με ${sups.length ? 'παροχή ' + sups.join(', ') : 'άλλη/κενή παροχή'}, ενώ καταχωρείς παροχή ${supply}.`);
+  }
+  if(bySupply.length && afm && !bySupply.some(m => m.afm === afm)){
+    const afms = [...new Set(bySupply.map(m => m.afm).filter(Boolean))];
+    if(afms.length) w.push(`Η παροχή ${supply} (${memberName(bySupply[0])}) υπάρχει στη βάση με ΑΦΜ ${afms.join(', ')}, ενώ καταχωρείς ΑΦΜ ${afm}.`);
+  }
+  if(byAfm.length && last){
+    const typed = normStr(last);
+    const same = byAfm.some(m => { const d = normStr(m.lastName); return d.includes(typed) || typed.includes(d); });
+    if(!same) w.push(`Το ΑΦΜ ${afm} είναι στη βάση ως «${memberName(byAfm[0])}», ενώ γράφεις «${(last + ' ' + first).trim()}».`);
+  }
+  const known = byAfm.length ? byAfm : bySupply;
+  if(known.length){
+    const knownTokens = new Set();
+    known.forEach(m => memberTokens(m).forEach(t => knownTokens.add(t)));
+    const fresh = [...contactTokens(contactText)].filter(t => !knownTokens.has(t));
+    if(fresh.length) w.push(`Νέο στοιχείο επικοινωνίας (${fresh.join(', ')}) που δεν υπάρχει στη βάση για «${memberName(known[0])}».`);
+  }
+  return w;
+}
+
+// Appends a NEW row to the member database when this afm/supply/contact
+// combination isn't already there. Existing rows are never changed.
+async function saveMemberRow(afm, supply, last, first, contactText, projectLabel){
+  if(!state.members) return true;
+  if(!afm && !supply) return true;
+  const typed = contactTokens(contactText);
+  const rows = state.members.filter(m => (m.afm||'') === (afm||'') && (m.supplyNumber||'') === (supply||''));
+  if(rows.length){
+    const known = new Set();
+    rows.forEach(m => memberTokens(m).forEach(t => known.add(t)));
+    if(![...typed].some(t => !known.has(t))) return true; // nothing new
+  }
+  const tokens = [...typed];
+  const phones = tokens.filter(t => !t.includes('@'));
+  const row = {
+    id: 'reg' + uid(), supplyNumber: supply || null, projectLabel: projectLabel || null,
+    lastName: last.trim(), firstName: first.trim(), afm: afm || null,
+    phone1: phones[0] || null, phone2: phones[1] || null, email: tokens.find(t => t.includes('@')) || null,
+  };
+  if(!row.lastName) return true;
+  try{
+    const res = await fetch('/api/members', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(row)});
+    if(!res.ok) return false;
+    state.members.push({...row, source:'registration'});
+    return true;
+  }catch(err){
+    return false;
+  }
+}
+
 function currentEntries(){
   return state.entries[state.currentProject] || [];
 }
@@ -1579,6 +1698,7 @@ function goToPage(page){
   if(page === 'membershipView') loadEntries(MEMBERSHIP_BUCKET);
   if(page === 'search'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); }
   if(page === 'contacts') loadContacts();
+  if(page === 'home') loadMembers(); // pick up rows other people added
   if(page === 'stats'){ PROJECTS.forEach(p => loadEntries(p.id)); loadEntries(MEMBERSHIP_BUCKET); loadContacts(); }
   render();
 }
@@ -1900,8 +2020,8 @@ const STATUS_LABEL = {pending:'Εκκρεμεί', partial:'Μερική ολοκ
 // type (διαμοιρασμός, αύξηση…) it appears in the project too. Routing is
 // derived from changeTypes, so editing the types moves/duplicates it.
 const CHECK_TABS = [
-  {id:'check-surplus', typeId:'surplus_check', name:'ΕΛΕΓΧΟΣ ΠΕΡΙΣΣΕΥΜΑΤΟΣ', letter:'Π'},
-  {id:'check-offset', typeId:'offset_check', name:'ΕΛΕΓΧΟΣ ΣΥΜΨΗΦΙΣΜΟΥ', letter:'Ψ'},
+  {id:'check-surplus', typeId:'surplus_check', name:'ΕΛΕΓΧΟΣ ΠΕΡΙΣΣΕΥΜΑΤΟΣ', letter:'Π', color:'r7'},
+  {id:'check-offset', typeId:'offset_check', name:'ΕΛΕΓΧΟΣ ΣΥΜΨΗΦΙΣΜΟΥ', letter:'Ψ', color:'r8'},
 ];
 
 // Ids of every special tab this entry appears in.
@@ -2429,9 +2549,10 @@ function renderHome(){
       <h2>${isMembership ? 'Καταχώρηση αιτήματος ένταξης' : 'Καταχώρηση αιτήματος'}</h2>
 
       <div class="reg-form">
-        <div class="field">
+        <div class="field" style="position:relative;">
           <label for="in-supply">Αριθμός παροχής</label>
-          <input type="text" id="in-supply" placeholder="π.χ. 55456783101" inputmode="numeric">
+          <input type="text" id="in-supply" placeholder="π.χ. 55456783101" inputmode="numeric" autocomplete="off">
+          <div id="supply-suggestions" class="suggestions-box" style="display:none;"></div>
           <div class="field-hint" id="supply-hint" style="display:none;">Ο αριθμός παροχής έχει έως 11 ψηφία — δεν μπαίνουν άλλα.</div>
         </div>
         <div class="field">
@@ -2630,54 +2751,28 @@ function renderView(){
   const loading = isMulti ? null : state.loading[state.currentProject];
   const allLoaded = PROJECTS.every(p => state.entries[p.id] !== undefined);
 
-  const scopeTab = (id, letter) => {
+  // Every tab carries its own hue from the 10-step ribbon palette, always
+  // (not only when active), so the sidebar reads as a rainbow.
+  const tabBtn = (id, letter, label, colorKey, count) => {
     const active = state.currentProject === id;
-    const style = active ? ` style="--tab-c:${TAB_COLORWAYS.all.c}; --tab-soft:${TAB_COLORWAYS.all.soft}; --tab-dark:${TAB_COLORWAYS.all.dark};"` : '';
-    const count = allLoaded ? pendingInScope(id).length : null;
+    const cw = TAB_COLORWAYS[colorKey];
     return `
-      <button class="tab ${active?'active':''}" data-action="switch" data-id="${id}"${style}>
+      <button class="tab ${active?'active':''}" data-action="switch" data-id="${id}" style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};">
         <span class="letter">${letter}</span>
-        <span>${SCOPE_NAMES[id]}</span>
+        <span>${esc(label)}</span>
         ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
       </button>`;
   };
-  const allTabHtml = scopeTab(EVERY_ID, 'Ο') + scopeTab(ALL_ID, 'Σ');
+  const scopeTab = (id, letter, colorKey) => tabBtn(id, letter, SCOPE_NAMES[id], colorKey, allLoaded ? pendingInScope(id).length : null);
+  const allTabHtml = scopeTab(EVERY_ID, 'Ο', 'r0') + scopeTab(ALL_ID, 'Σ', 'r1');
 
-  const tabsHtml = allTabHtml + REAL_PROJECTS.map(p=>{
-    const list = state.entries[p.id];
-    const pendingCount = list ? pendingInScope(p.id).length : null;
-    const active = p.id === state.currentProject;
-    const cw = TAB_COLORWAYS[p.color];
-    const style = active ? ` style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};"` : '';
-    return `
-      <button class="tab ${active?'active':''}" data-action="switch" data-id="${p.id}"${style}>
-        <span class="letter">${p.letter}</span>
-        <span>${esc(p.name.replace(/^[ΑΒΓ]\s*/,''))}</span>
-        ${pendingCount!==null ? `<span class="count ${pendingCount>0?'has-items':''}">${pendingCount}</span>` : ''}
-      </button>`;
-  }).join('') + `<div class="tabs-sep"></div>` + CHECK_TABS.map(t => {
-    const active = t.id === state.currentProject;
-    const cw = TAB_COLORWAYS.all;
-    const style = active ? ` style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};"` : '';
-    const count = allLoaded ? pendingInScope(t.id).length : null;
-    return `
-      <button class="tab ${active?'active':''}" data-action="switch" data-id="${t.id}"${style}>
-        <span class="letter">${t.letter}</span>
-        <span>${esc(t.name)}</span>
-        ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
-      </button>`;
-  }).join('') + (()=>{
+  const tabsHtml = allTabHtml + REAL_PROJECTS.map(p =>
+    tabBtn(p.id, p.letter, p.name.replace(/^[ΑΒΓ]\s*/,''), p.color, state.entries[p.id] ? pendingInScope(p.id).length : null)
+  ).join('') + `<div class="tabs-sep"></div>` + CHECK_TABS.map(t =>
+    tabBtn(t.id, t.letter, t.name, t.color, allLoaded ? pendingInScope(t.id).length : null)
+  ).join('') + (()=>{
     const t = PROJECTS.find(p => p.id === OTHER_ID);
-    const active = t.id === state.currentProject;
-    const cw = TAB_COLORWAYS.all;
-    const style = active ? ` style="--tab-c:${cw.c}; --tab-soft:${cw.soft}; --tab-dark:${cw.dark};"` : '';
-    const count = state.entries[t.id] ? pendingInScope(t.id).length : null;
-    return `
-      <button class="tab ${active?'active':''}" data-action="switch" data-id="${t.id}"${style}>
-        <span class="letter">${t.letter}</span>
-        <span>${esc(t.name)}</span>
-        ${count!==null ? `<span class="count ${count>0?'has-items':''}">${count}</span>` : ''}
-      </button>`;
+    return tabBtn(t.id, t.letter, t.name, t.color, state.entries[t.id] ? pendingInScope(t.id).length : null);
   })();
 
   let mainHtml = '';
@@ -2975,7 +3070,11 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='trigger-import'){ document.getElementById('import-file')?.click(); return; }
-    if(action==='goto') goToPage(btn.dataset.page);
+    if(action==='goto'){
+      // "Αιτήματα αλλαγών" always opens on ΟΛΑ.
+      if(btn.dataset.page === 'view') state.currentProject = EVERY_ID;
+      goToPage(btn.dataset.page);
+    }
     else if(action==='switch') switchProject(id);
     else if(action==='done') markDone(id, pid);
     else if(action==='partial-open'){
@@ -3146,6 +3245,7 @@ document.addEventListener('click', async (ev)=>{
       render();
     }
     else if(action==='pick-suggestion') pickSuggestion(id);
+    else if(action==='pick-member') pickMember(id);
     else if(action==='clear-view-dates'){
       state.viewDateFrom = '';
       state.viewDateTo = '';
@@ -3167,10 +3267,12 @@ document.addEventListener('click', async (ev)=>{
     state.changeTypeMenuOpen = false;
     render();
   }
-  const suggestionsBox = document.getElementById('contact-suggestions');
-  if(suggestionsBox && !suggestionsBox.contains(ev.target) && ev.target.id !== 'in-lastname' && ev.target.id !== 'in-firstname'){
-    suggestionsBox.style.display = 'none';
-  }
+  ['contact-suggestions','supply-suggestions'].forEach(bid => {
+    const box = document.getElementById(bid);
+    if(box && !box.contains(ev.target) && !['in-lastname','in-firstname','in-afm','in-supply'].includes(ev.target.id)){
+      box.style.display = 'none';
+    }
+  });
   if(ev.target.id === 'btn-add'){
     if(state.submitting) return;
     const formType = state.homeFormType === 'membership' ? 'membership' : 'change';
@@ -3220,6 +3322,17 @@ document.addEventListener('click', async (ev)=>{
       );
       if(!proceed) return;
     }
+    // Compare against the member database: a new supply for a known ΑΦΜ (or the
+    // reverse), a different name or a new phone/email asks before saving.
+    if(state.members === undefined) await loadMembers();
+    const memberIssues = memberWarnings(afm, supplyNumber.trim(), lastName, firstName, contact);
+    if(memberIssues.length){
+      const proceedMember = window.confirm(
+        'Προσοχή — νέα στοιχεία σε σχέση με τη βάση μελών:\n\n• ' + memberIssues.join('\n• ') +
+        '\n\nΘέλεις να συνεχίσεις την καταχώρηση; Αν ναι, τα νέα στοιχεία θα αποθηκευτούν σε νέα γραμμή στη βάση.'
+      );
+      if(!proceedMember) return;
+    }
     const bucketId = isMembership ? MEMBERSHIP_BUCKET : projectId;
     if(!isMembership) state.homeSelectedProject = projectId;
     const proj = isMembership ? null : PROJECTS.find(p=>p.id===projectId);
@@ -3249,9 +3362,12 @@ document.addEventListener('click', async (ev)=>{
     const {url: fileUrl, name: fileName} = await uploadAttachment(attachmentFile);
     const entrySaved = await addEntry(bucketId, formType, date, lastName, firstName, afm, supplyNumber, contact, contactName, desc, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi);
     const contactSaved = await addOrUpdateContact(lastName, firstName, afm, contact, contactName, isMembership ? null : projectId);
+    const memberSaved = entrySaved ? await saveMemberRow(afm, supplyNumber.trim(), lastName, firstName, contact, isMembership ? 'Αίτημα νέου μέλους' : (proj ? proj.name : '')) : true;
     state.submitting = false;
-    if(entrySaved && contactSaved){
+    if(entrySaved && contactSaved && memberSaved){
       showToast(isMembership ? 'Καταχωρήθηκε στα αιτήματα νέων μελών' : `Καταχωρήθηκε στο ${proj.name}`);
+    } else if(entrySaved && contactSaved && !memberSaved){
+      showToast('Το αίτημα καταχωρήθηκε, αλλά τα νέα στοιχεία δεν αποθηκεύτηκαν στη βάση μελών — δοκίμασε ξανά.');
     } else if(!entrySaved){
       showToast('Προσοχή: το αίτημα φαίνεται στην οθόνη αλλά η αποθήκευση απέτυχε — μην κλείσεις το παράθυρο, δοκίμασε ξανά.');
     } else {
@@ -3312,6 +3428,7 @@ document.addEventListener('input', (ev)=>{
     if(truncated !== raw) ev.target.value = truncated;
     const hint = document.getElementById('supply-hint');
     if(hint) hint.style.display = overflow ? 'block' : 'none';
+    updateSuggestions('supply');
   }
   if(ev.target.id === 'edit-afm'){
     ev.target.value = ev.target.value.replace(/\D/g, '').slice(0, 9);
@@ -3433,39 +3550,65 @@ document.addEventListener('change', (ev)=>{
 
 /* ---------- home form helpers: autocomplete + duplicate check ---------- */
 
-function updateSuggestions(){
-  const box = document.getElementById('contact-suggestions');
+// Autofill options for the registration form. source 'supply' → shown under
+// the supply field (matches the supply number typed); otherwise under the
+// name field (matches name / ΑΦΜ). Members come from the member database;
+// catalogue contacts that aren't in it are listed after them.
+function updateSuggestions(source){
+  const isSupply = source === 'supply';
+  const box = document.getElementById(isSupply ? 'supply-suggestions' : 'contact-suggestions');
+  const other = document.getElementById(isSupply ? 'contact-suggestions' : 'supply-suggestions');
+  if(other){ other.style.display = 'none'; other.innerHTML = ''; }
   if(!box) return;
   const lastEl = document.getElementById('in-lastname');
   const firstEl = document.getElementById('in-firstname');
   const afmEl = document.getElementById('in-afm');
+  const supplyEl = document.getElementById('in-supply');
   if(!lastEl || !firstEl || !afmEl) return;
   const last = lastEl.value.trim().toLowerCase();
   const first = firstEl.value.trim().toLowerCase();
   const afm = afmEl.value.trim();
+  const supply = supplyEl ? supplyEl.value.trim() : '';
   const query = `${last} ${first}`.trim();
+  const hide = () => { box.style.display = 'none'; box.innerHTML = ''; };
 
-  if((query.length < 2 && afm.length < 3) || state.contacts === undefined){
-    box.style.display = 'none';
-    box.innerHTML = '';
-    return;
+  const members = state.members || [];
+  let memberMatches = [];
+  let contactMatches = [];
+  if(isSupply){
+    if(supply.length < 5) return hide();
+    memberMatches = members.filter(m => m.supplyNumber && m.supplyNumber.startsWith(supply));
+  } else {
+    if(query.length < 2 && afm.length < 3) return hide();
+    const normQ = normStr(query), normLast = normStr(last);
+    memberMatches = members.filter(m => {
+      const afmHit = afm.length >= 3 && m.afm && m.afm.startsWith(afm);
+      const nameHit = query.length >= 2 && (normStr(m.lastName).startsWith(normLast) || normStr(memberName(m)).includes(normQ));
+      return afmHit || nameHit;
+    });
+    if(state.contacts !== undefined){
+      const memberAfms = new Set(members.map(m => m.afm).filter(Boolean));
+      contactMatches = state.contacts.filter(r => {
+        if(r.afm && memberAfms.has(r.afm)) return false;
+        const rLast = (r.lastName !== undefined ? r.lastName : nameParts(r).last).toLowerCase();
+        const rFull = fullName(r).toLowerCase();
+        const afmHit = afm.length >= 3 && r.afm && r.afm.startsWith(afm);
+        const nameHit = query.length >= 2 && (rLast.startsWith(last) || rFull.includes(query));
+        return afmHit || nameHit;
+      });
+    }
   }
+  memberMatches = memberMatches.slice(0, 8);
+  contactMatches = contactMatches.slice(0, Math.max(0, 8 - memberMatches.length));
+  if(!memberMatches.length && !contactMatches.length) return hide();
 
-  const matches = state.contacts.filter(r => {
-    const rLast = (r.lastName !== undefined ? r.lastName : nameParts(r).last).toLowerCase();
-    const rFull = fullName(r).toLowerCase();
-    const afmHit = afm.length >= 3 && r.afm && r.afm.startsWith(afm);
-    const nameHit = query.length >= 2 && (rLast.startsWith(last) || rFull.includes(query));
-    return afmHit || nameHit;
-  }).slice(0, 6);
-
-  if(!matches.length){
-    box.style.display = 'none';
-    box.innerHTML = '';
-    return;
-  }
-
-  box.innerHTML = matches.map(r => {
+  box.innerHTML = memberMatches.map(m => {
+    const contact = preferredMemberContact(m);
+    return `<div class="suggestion-item" data-action="pick-member" data-id="${esc(m.id)}">
+      <div class="sug-name">${esc(memberName(m))}</div>
+      <div class="sug-meta">${[m.afm ? 'ΑΦΜ ' + esc(m.afm) : 'χωρίς ΑΦΜ', m.supplyNumber ? 'Παροχή ' + esc(m.supplyNumber) : 'χωρίς παροχή', contact ? esc(contact) : '', m.projectLabel ? esc(m.projectLabel) : ''].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  }).join('') + contactMatches.map(r => {
     const {last: rl, first: rf} = nameParts(r);
     const latestContact = r.contacts && r.contacts.length ? r.contacts[r.contacts.length-1].value : '';
     return `<div class="suggestion-item" data-action="pick-suggestion" data-id="${r.id}">
@@ -3474,6 +3617,27 @@ function updateSuggestions(){
     </div>`;
   }).join('');
   box.style.display = 'block';
+}
+
+function hideSuggestionBoxes(){
+  ['contact-suggestions','supply-suggestions'].forEach(id => {
+    const box = document.getElementById(id);
+    if(box){ box.style.display = 'none'; box.innerHTML = ''; }
+  });
+}
+
+function pickMember(memberId){
+  const m = (state.members||[]).find(x => x.id === memberId);
+  if(!m) return;
+  const set = (id, v) => { const el = document.getElementById(id); if(el) el.value = v; };
+  set('in-lastname', m.lastName || '');
+  set('in-firstname', m.firstName || '');
+  set('in-afm', m.afm || '');
+  if(m.supplyNumber) set('in-supply', m.supplyNumber);
+  const contact = preferredMemberContact(m);
+  if(contact) set('in-contact', contact);
+  hideSuggestionBoxes();
+  updateDupWarning();
 }
 
 function pickSuggestion(contactId){
@@ -3490,8 +3654,7 @@ function pickSuggestion(contactId){
   if(contactEl && r.contacts && r.contacts.length){
     contactEl.value = r.contacts[r.contacts.length-1].value;
   }
-  const box = document.getElementById('contact-suggestions');
-  if(box){ box.style.display = 'none'; box.innerHTML = ''; }
+  hideSuggestionBoxes();
   updateDupWarning();
 }
 
@@ -3548,6 +3711,8 @@ loadEntries(MEMBERSHIP_BUCKET);
 // Preload the contact directory too, so autocomplete suggestions on the
 // registration form work immediately.
 loadContacts();
+// Member database (imported list) — autofill options and "new information" checks.
+loadMembers();
 // Preload the user list, so "Καταχώρηση από" can resolve names right away.
 loadUsers();
 

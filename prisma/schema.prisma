@@ -61,3 +61,24 @@ model Contact {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 }
+
+// Member database imported from the merged members list. One row per
+// supply/ΑΦΜ/contact combination; new combinations typed during a
+// registration are appended as new rows (never overwrite old ones).
+model Member {
+  id             String   @id
+  supplyNumber   String?
+  projectLabel   String?  // original "Έργο" text from the import (free text)
+  lastName       String
+  firstName      String   @default("")
+  afm            String?
+  phone1         String?
+  phone2         String?
+  email          String?
+  source         String   @default("import") // "import" | "registration"
+  createdByEmail String?
+  createdAt      DateTime @default(now())
+
+  @@index([afm])
+  @@index([supplyNumber])
+}
