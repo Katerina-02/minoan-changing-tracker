@@ -254,6 +254,14 @@
   .entry-completed-date{margin-top:5px; font-size:12px; color:var(--done);}
   .entry-deleted-note{margin-top:5px; font-size:12px; color:var(--danger);}
   .entry-contact-note{margin-top:8px; font-size:10.5px; color:var(--ink-soft); font-style:italic;}
+  .sel-cb{width:16px; height:16px; margin:0 8px 0 0; vertical-align:-2px; cursor:pointer; accent-color:var(--accent);}
+  #bulk-bar{position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:900; background:var(--ink,#1f2937); color:#fff; border-radius:14px; padding:10px 14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; box-shadow:0 8px 28px rgba(0,0,0,.28); max-width:calc(100vw - 24px); font-size:13px;}
+  #bulk-bar .bb-count{font-weight:700; margin-right:4px;}
+  #bulk-bar button{background:rgba(255,255,255,.14); color:#fff; border:none; border-radius:8px; padding:6px 11px; font:inherit; cursor:pointer;}
+  #bulk-bar button:hover{background:rgba(255,255,255,.28);}
+  #bulk-bar button.bb-danger{background:#b3261e;}
+  #bulk-bar input[type=text]{border:none; border-radius:8px; padding:6px 10px; font:inherit; min-width:220px; color:#111;}
+  @media print{ #bulk-bar{display:none !important;} }
   .entry-tools{margin-top:8px; display:flex; gap:14px; flex-wrap:wrap; font-size:12px;}
   .entry-tools button{background:none; border:none; padding:0; color:var(--ink-soft); cursor:pointer; font:inherit; text-decoration:underline; text-decoration-style:dotted;}
   .entry-tools button:hover{color:var(--accent);}
@@ -938,6 +946,123 @@ function exportXlsx(target){
 }
 
 /* ---------- Excel import ---------- */
+
+/* ---------- multi-select + bulk actions ---------- */
+
+let bulkMode = null; // null | 'delete'
+
+function selectedEntries(){
+  const out = [];
+  Object.keys(state.selected).forEach(id => {
+    const found = findEntryAnywhere(id);
+    if(found && found.e.status !== 'deleted') out.push(found); else delete state.selected[id];
+  });
+  return out;
+}
+
+function renderBulkBar(){
+  let bar = document.getElementById('bulk-bar');
+  const sel = selectedEntries();
+  if(!sel.length){
+    bulkMode = null;
+    if(bar) bar.remove();
+    return;
+  }
+  if(!bar){
+    bar = document.createElement('div');
+    bar.id = 'bulk-bar';
+    document.body.appendChild(bar);
+  }
+  const allUrgent = sel.every(({e}) => e.isUrgent);
+  if(bulkMode === 'delete'){
+    const keep = document.getElementById('bulk-delete-reason');
+    const prev = keep ? keep.value : '';
+    bar.innerHTML = `<span class="bb-count">Διαγραφή ${sel.length} αιτημάτων</span>
+      <input type="text" id="bulk-delete-reason" placeholder="Αιτιολογία διαγραφής…" value="${esc(prev)}">
+      <button class="bb-danger" data-action="bulk-delete-confirm">Διαγραφή</button>
+      <button data-action="bulk-delete-cancel">Άκυρο</button>`;
+    return;
+  }
+  bar.innerHTML = `<span class="bb-count">${sel.length} επιλεγμένα</span>
+    <button data-action="bulk-select-visible">Επιλογή όλων των εμφανιζόμενων</button>
+    <button data-action="bulk-complete">✓ Ολοκλήρωση</button>
+    <button data-action="bulk-urgent">${allUrgent ? '⚡ Αφαίρεση άμεσης' : '⚡ Άμεση προτεραιότητα'}</button>
+    <button data-action="bulk-excel">⬇ Excel</button>
+    <button data-action="bulk-print">🖨 Εκτύπωση</button>
+    <button class="bb-danger" data-action="bulk-delete-ask">🗑 Διαγραφή</button>
+    <button data-action="bulk-clear">✕ Καθαρισμός</button>`;
+}
+
+function bulkSelectVisible(){
+  document.querySelectorAll('.sel-cb').forEach(cb => { state.selected[cb.dataset.id] = true; cb.checked = true; });
+  renderBulkBar();
+}
+
+function bulkClear(){
+  state.selected = {};
+  bulkMode = null;
+  document.querySelectorAll('.sel-cb').forEach(cb => cb.checked = false);
+  renderBulkBar();
+}
+
+async function bulkComplete(){
+  const sel = selectedEntries();
+  const eligible = sel.filter(({e}) => e.type !== 'membership' && (e.status === 'pending' || e.status === 'partial'));
+  const skipped = sel.length - eligible.length;
+  if(!eligible.length){ showToast('Κανένα από τα επιλεγμένα δεν μπορεί να ολοκληρωθεί μαζικά (τα αιτήματα νέων μελών ολοκληρώνονται ένα-ένα).'); return; }
+  const files = eligible.reduce((n, {e}) => n + filesOf(e).length, 0);
+  const msg = `Ολοκλήρωση ${eligible.length} αιτημάτων;` +
+    (files ? `\n\n${files === 1 ? 'Το 1 συνημμένο αρχείο τους θα διαγραφεί' : 'Τα '+files+' συνημμένα αρχεία τους θα διαγραφούν'} μόνιμα.` : '') +
+    (skipped ? `\n\n(${skipped} επιλεγμένα θα παραλειφθούν — δεν είναι εκκρεμή ή είναι αιτήματα νέων μελών.)` : '');
+  if(!window.confirm(msg)) return;
+  const today = todayISO();
+  const jobs = eligible.map(({e}) => {
+    const fields = {status:'done', completedDate: today};
+    e.status = 'done'; e.completedDate = today;
+    if(filesOf(e).length){ e.attachments = []; fields.attachments = []; }
+    delete state.selected[e.id];
+    return patchEntry(e.id, fields);
+  });
+  render();
+  const results = await Promise.all(jobs);
+  showToast(results.every(Boolean) ? `Ολοκληρώθηκαν ${eligible.length} αιτήματα.` : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
+}
+
+async function bulkToggleUrgent(){
+  const sel = selectedEntries();
+  const makeUrgent = !sel.every(({e}) => e.isUrgent);
+  const jobs = sel.filter(({e}) => !!e.isUrgent !== makeUrgent).map(({e}) => { e.isUrgent = makeUrgent; return patchEntry(e.id, {isUrgent: makeUrgent}); });
+  render();
+  const results = await Promise.all(jobs);
+  showToast(results.every(Boolean) ? (makeUrgent ? 'Μπήκε άμεση προτεραιότητα.' : 'Αφαιρέθηκε η άμεση προτεραιότητα.') : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
+}
+
+async function bulkDelete(){
+  const reason = (document.getElementById('bulk-delete-reason')?.value || '').trim();
+  if(!reason){ showToast('Γράψε την αιτιολογία διαγραφής.'); return; }
+  const sel = selectedEntries();
+  const today = todayISO();
+  const jobs = sel.map(({e}) => {
+    e.status = 'deleted'; e.deletedDate = today; e.deleteReason = reason;
+    delete state.selected[e.id];
+    return patchEntry(e.id, {status:'deleted', deletedDate: today, deleteReason: reason});
+  });
+  bulkMode = null;
+  render();
+  const results = await Promise.all(jobs);
+  showToast(results.every(Boolean) ? `Διαγράφηκαν ${sel.length} αιτήματα.` : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
+}
+
+function bulkExcel(){
+  const sel = selectedEntries();
+  const rows = sel.map(({e, bucket}) => entryToExportRow(e, {project: e.type === 'membership' ? MEMBERSHIP_PSEUDO_PROJECT.name : bucketName(e.projectId || bucket)}));
+  downloadXlsx('Επιλεγμένα αιτήματα.xlsx', 'Επιλεγμένα', dropEmptyColumns(rows));
+}
+
+function bulkPrint(){
+  const sel = selectedEntries();
+  printEntryRows('Επιλεγμένα αιτήματα', sel.map(({e, bucket}) => ({e, priority: '', projLabel: e.type === 'membership' ? '' : (bucketName(e.projectId || bucket) || '')})));
+}
 
 /* ---------- history (audit trail) of a request ---------- */
 
@@ -2407,7 +2532,7 @@ function renderEntry(e, projectId, priority, opts={}){
         ${toDisplayDate(e.date)}
       </div>
       <div class="entry-body">
-        <div class="entry-name">${renderName(e)}${e.status==='partial' ? '<span class="badge-partial">Μερική</span>' : ''}${staleBadge}${vulnerableBadge}${districtHeatingBadge}${arviBadge}${projectBadge}</div>
+        <div class="entry-name">${e.status !== 'deleted' ? `<input type="checkbox" class="sel-cb" data-id="${e.id}" title="Επιλογή για μαζική ενέργεια" ${state.selected[e.id] ? 'checked' : ''}>` : ''}${renderName(e)}${e.status==='partial' ? '<span class="badge-partial">Μερική</span>' : ''}${staleBadge}${vulnerableBadge}${districtHeatingBadge}${arviBadge}${projectBadge}</div>
         <div class="entry-meta">${[e.supplyNumber ? `Παροχή ${esc(e.supplyNumber)}` : '', e.afm ? `ΑΦΜ ${esc(e.afm)}` : '', (e.type !== 'membership' && changeTypesLabel(e)) ? `Είδος: ${esc(changeTypesLabel(e))}` : '', (e.type === 'membership' && supplyTypeLabel(e)) ? `Είδος παροχής: ${esc(supplyTypeLabel(e))}` : '', e.contactInfo ? esc(e.contactInfo) : '', e.createdByEmail ? `καταχωρήθηκε από ${esc(creatorLabel(e.createdByEmail))}` : ''].filter(Boolean).join(' · ')}</div>
         <div class="entry-desc">${esc(e.description)}</div>
         ${renderAttachmentLink(e)}
@@ -3511,6 +3636,7 @@ function render(){
     const dta = document.getElementById('delete-reason-input');
     if(dta){ dta.focus(); }
   }
+  renderBulkBar();
 }
 
 document.addEventListener('click', async (ev)=>{
@@ -3525,6 +3651,15 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='bulk-select-visible'){ bulkSelectVisible(); return; }
+    if(action==='bulk-clear'){ bulkClear(); return; }
+    if(action==='bulk-complete'){ bulkComplete(); return; }
+    if(action==='bulk-urgent'){ bulkToggleUrgent(); return; }
+    if(action==='bulk-excel'){ bulkExcel(); return; }
+    if(action==='bulk-print'){ bulkPrint(); return; }
+    if(action==='bulk-delete-ask'){ bulkMode = 'delete'; renderBulkBar(); document.getElementById('bulk-delete-reason')?.focus(); return; }
+    if(action==='bulk-delete-cancel'){ bulkMode = null; renderBulkBar(); return; }
+    if(action==='bulk-delete-confirm'){ bulkDelete(); return; }
     if(action==='print-entry'){ printEntrySheet(id); return; }
     if(action==='trigger-import'){ document.getElementById('import-file')?.click(); return; }
     if(action==='goto'){
@@ -3786,6 +3921,20 @@ document.addEventListener('click', async (ev)=>{
       );
       if(!proceed) return;
     }
+    // Another open request for the same supply (any project/tab) — ask before adding one more.
+    if(!isMembership){
+      const clashes = pendingForSupply(supplyNumber, changeTypes);
+      if(clashes.length){
+        const sameKind = clashes.some(c => c.overlap);
+        const proceedPending = window.confirm(
+          `Η παροχή ${supplyNumber.trim()} έχει ήδη ${clashes.length} εκκρεμ${clashes.length===1?'ές αίτημα':'ή αιτήματα'}:\n\n• ` +
+          clashes.map(pendingConflictLine).join('\n• ') +
+          (sameKind ? '\n\nΤο ένα από αυτά είναι ΙΔΙΟΥ ΕΙΔΟΥΣ με το νέο — ίσως είναι διπλοεγγραφή.' : '') +
+          '\n\nΘέλεις να καταχωρήσεις και νέο αίτημα;'
+        );
+        if(!proceedPending) return;
+      }
+    }
     // Compare against the member database: a new supply for a known ΑΦΜ (or the
     // reverse), a different name or a new phone/email asks before saving.
     if(state.members === undefined) await loadMembers();
@@ -3926,6 +4075,7 @@ document.addEventListener('input', (ev)=>{
     updateSuggestions();
     updateDupWarning();
   }
+  if(ev.target.id === 'in-supply') updateDupWarning();
 });
 
 document.addEventListener('change', (ev)=>{
@@ -3991,7 +4141,14 @@ document.addEventListener('change', (ev)=>{
       if(ev.target.checked) textInput.focus();
     }
   }
-  if(ev.target.id === 'in-project'){
+  if(ev.target.classList.contains('sel-cb')){
+    const cbId = ev.target.dataset.id;
+    if(ev.target.checked) state.selected[cbId] = true; else delete state.selected[cbId];
+    document.querySelectorAll('.sel-cb').forEach(c => { if(c.dataset.id === cbId) c.checked = ev.target.checked; });
+    renderBulkBar();
+    return;
+  }
+  if(ev.target.id === 'in-project' || ev.target.classList.contains('in-changetype-cb')){
     updateDupWarning();
   }
   if(ev.target.classList.contains('mc-check') || ev.target.id === 'mc-project'){
@@ -4139,6 +4296,31 @@ function updateMembershipCompleteButton(){
   btn.disabled = !(allChecked && projectSelected);
 }
 
+// Open (pending / partial) requests that already exist for this supply number — in any
+// project or tab. "overlap" marks those sharing a change type with the one being entered.
+function pendingForSupply(supplyNumber, changeTypes){
+  const sn = (supplyNumber || '').trim();
+  if(!sn) return [];
+  const seen = new Set();
+  const out = [];
+  Object.keys(state.entries).forEach(k => (state.entries[k] || []).forEach(e => {
+    if(seen.has(e.id)) return;
+    seen.add(e.id);
+    if(e.type === 'membership') return;
+    if(e.status !== 'pending' && e.status !== 'partial') return;
+    if((e.supplyNumber || '').trim() !== sn) return;
+    const overlap = (changeTypes || []).some(t => (e.changeTypes || []).includes(t));
+    out.push({e, overlap});
+  }));
+  return out;
+}
+
+function pendingConflictLine({e, overlap}){
+  const proj = PROJECTS.find(p => p.id === e.projectId);
+  const what = e.type === 'other' ? 'άλλο αίτημα' : (changeTypesLabel(e) || 'αίτημα αλλαγής');
+  return `${toDisplayDate(e.date)} · ${what}${proj ? ' · ' + proj.name : ''}${overlap ? ' — ίδιο είδος αλλαγής!' : ''}`;
+}
+
 function updateDupWarning(){
   const box = document.getElementById('dup-warning');
   if(!box) return;
@@ -4154,7 +4336,11 @@ function updateDupWarning(){
   const afm = afmEl.value.trim();
   const list = state.entries[projectId] || [];
 
-  if(!last && !afm){
+  const supplyVal = (document.getElementById('in-supply')?.value || '').trim();
+  const typesNow = [...document.querySelectorAll('.in-changetype-cb:checked')].map(el => el.value);
+  const supplyPending = pendingForSupply(supplyVal, typesNow);
+
+  if(!last && !afm && !supplyPending.length){
     box.style.display = 'none';
     return;
   }
@@ -4166,9 +4352,20 @@ function updateDupWarning(){
     return last && el2.toLowerCase() === last && (!first || ef2.toLowerCase() === first);
   });
 
-  if(matches.length){
+  const lines = [];
+  if(supplyPending.length){
+    lines.push(`Προσοχή: η παροχή ${supplyVal} έχει ήδη ${supplyPending.length} εκκρεμ${supplyPending.length===1?'ές αίτημα':'ή αιτήματα'}:`);
+    supplyPending.forEach(c => lines.push('• ' + pendingConflictLine(c)));
+  }
+  // Same person in this project — only the ones not already listed above.
+  const personOnly = matches.filter(e => !supplyPending.some(c => c.e.id === e.id));
+  if(personOnly.length){
     const proj = PROJECTS.find(p=>p.id===projectId);
-    box.textContent = `Προσοχή: αυτό το άτομο έχει ήδη ${matches.length} εκκρεμότητ${matches.length===1?'α':'ες'} στο ${proj ? proj.name : 'έργο'}.`;
+    lines.push(`Προσοχή: αυτό το άτομο έχει ήδη ${personOnly.length} εκκρεμότητ${personOnly.length===1?'α':'ες'} στο ${proj ? proj.name : 'έργο'}.`);
+  }
+  if(lines.length){
+    box.style.whiteSpace = 'pre-line';
+    box.textContent = lines.join('\n');
     box.style.display = 'block';
   } else {
     box.style.display = 'none';
