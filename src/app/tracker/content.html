@@ -1687,6 +1687,27 @@ async function refreshEntries(projectId){
   }catch(err){ /* transient network hiccup — try again next tick */ }
 }
 
+// Copies a request for other supply numbers (one new request per supply) — for when several
+// supplies were registered together. The copy keeps person, project, type, description and
+// priority, but no attachments or comments.
+async function cloneEntryForSupplies(id){
+  const found = findEntryAnywhere(id);
+  if(!found || found.e.type === 'membership') return;
+  const e = found.e;
+  const input = window.prompt(`Γράψε τον/τους αριθμούς παροχής για τους οποίους θα φτιαχτεί ίδιο αίτημα (πολλούς χώρισέ τους με κενό ή κόμμα).\n\nΑίτημα: ${fullName(e)} — παροχή ${e.supplyNumber || '—'}`);
+  if(input === null) return;
+  const supplies = [...new Set(input.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean))];
+  const bad = supplies.filter(x => !/^\d{1,11}$/.test(x));
+  if(!supplies.length || bad.length){ showToast('Γράψε έγκυρους αριθμούς παροχής (έως 11 ψηφία).'); return; }
+  const {last, first} = nameParts(e);
+  let ok = 0;
+  for(const sp of supplies){
+    const saved = await addEntry(found.bucket, 'change', e.date, last, first, e.afm || '', sp, e.contactInfo || '', e.contactPersonName || '', e.description || '', [], false, false, e.changeTypes || [], e.changeTypeOther || '', '', false, !!e.isUrgent, false);
+    if(saved) ok++;
+  }
+  showToast(ok === supplies.length ? `Φτιάχτηκαν ${ok} νέα αιτήματα.` : `Αποθηκεύτηκαν ${ok} από ${supplies.length} — δοκίμασε ξανά για τα υπόλοιπα.`);
+}
+
 async function loadComments(){
   try{
     const res = await fetch('/api/comments', {cache: 'no-store'});
@@ -2271,6 +2292,11 @@ async function updateEntryFields(id, projectId, fields){
   const e = list.find(x=>x.id===id);
   if(!e) return;
   Object.assign(e, fields);
+  // A different project/tab: the request now lives in that project's list.
+  if(fields.projectId && fields.projectId !== projectId && e.type !== 'membership'){
+    state.entries[projectId] = list.filter(x => x.id !== id);
+    (state.entries[fields.projectId] || (state.entries[fields.projectId] = [])).push(e);
+  }
   state.editingEntryId = null;
   state.editingEntryProjectId = null;
   render();
@@ -2384,7 +2410,8 @@ function renderEntryActions(e, projectId){
       </div>`;
   }
   const commentButton = `<button class="btn btn-sm btn-quiet" data-action="comment-open" data-id="${e.id}">💬 Προσθήκη σχολίου</button>`;
-  const editButton = commentButton + `<button class="btn btn-sm btn-quiet" data-action="edit-open" data-id="${e.id}" data-project="${projectId}">✎ Επεξεργασία</button>`;
+  const cloneButton = e.type === 'membership' ? '' : `<button class="btn btn-sm btn-quiet" data-action="clone-entry" data-id="${e.id}" title="Φτιάχνει ίδιο αίτημα για άλλον αριθμό παροχής">⧉ Αντίγραφο για άλλη παροχή</button>`;
+  const editButton = commentButton + cloneButton + `<button class="btn btn-sm btn-quiet" data-action="edit-open" data-id="${e.id}" data-project="${projectId}">✎ Επεξεργασία</button>`;
   const receiptButton = `<button class="btn btn-sm btn-quiet" data-action="download-receipt" data-id="${e.id}" data-project="${projectId}">⬇ Εκτύπωση</button>`;
   if(e.status === 'deleted'){
     return `
@@ -2607,8 +2634,15 @@ function renderEntry(e, projectId, priority, opts={}){
           <div class="field"><label>Στοιχεία επικοινωνίας <span style="font-weight:400; opacity:.75;">(προαιρετικό)</span></label><input type="text" id="edit-contact" value="${esc(e.contactInfo||'')}"></div>
           <div class="field"><label>Επικοινωνία με</label><input type="text" id="edit-contact-name" value="${esc(e.contactPersonName||'')}"></div>
         </div>
-        ${(e.type !== 'membership' && e.projectId !== OTHER_ID) ? `
+        ${e.type !== 'membership' ? `
         <div class="field">
+          <label>Έργο / καρτέλα</label>
+          <select id="edit-project">
+            ${REAL_PROJECTS.map(p => `<option value="${p.id}" ${e.projectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            <option value="${OTHER_ID}" ${e.projectId === OTHER_ID ? 'selected' : ''}>ΑΛΛΟ (άλλο αίτημα — χωρίς είδος αλλαγής)</option>
+          </select>
+        </div>
+        <div class="field" id="edit-types-wrap" style="${e.projectId === OTHER_ID ? 'display:none;' : ''}">
           <label>Είδος αλλαγής <span style="font-weight:400; opacity:.75;">(μπορείς να επιλέξεις παραπάνω από ένα)</span></label>
           <div class="checkbox-group">
             ${CHANGE_TYPES.map(ct => `
@@ -4249,6 +4283,7 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='clone-entry'){ cloneEntryForSupplies(id); return; }
     if(action==='comment-open'){ state.commentingId = id; state.commentDraft = ''; render(); document.getElementById('comment-input')?.focus(); return; }
     if(action==='comment-cancel'){ state.commentingId = null; state.commentDraft = ''; render(); return; }
     if(action==='comment-send'){ sendComment(id); return; }
@@ -4430,11 +4465,11 @@ document.addEventListener('click', async (ev)=>{
       const removeIdx = new Set([...document.querySelectorAll('.edit-remove-file:checked')].map(c => Number(c.value)));
       const vulnerableEl = document.getElementById('edit-vulnerable');
       const districtHeatingEl = document.getElementById('edit-district-heating');
-      if(!lastName.trim() || !firstName.trim()){ showToast('Συμπλήρωσε επώνυμο και όνομα.'); return; }
-      if(!supplyNumber){ showToast('Συμπλήρωσε τον αριθμό παροχής.'); return; }
-      if(afm && !/^\d{9}$/.test(afm)){ showToast('Το ΑΦΜ πρέπει να έχει ακριβώς 9 ψηφία.'); return; }
-      if(supplyNumber && !/^\d{1,11}$/.test(supplyNumber)){ showToast('Ο αριθμός παροχής πρέπει να έχει έως 11 ψηφία.'); return; }
-      if(!description.trim()){ showToast('Συμπλήρωσε περιγραφή αλλαγής.'); return; }
+      if(!lastName.trim() || !firstName.trim()){ flashToast('Συμπλήρωσε επώνυμο και όνομα.'); return; }
+      if(!supplyNumber){ flashToast('Συμπλήρωσε τον αριθμό παροχής.'); return; }
+      if(afm && !/^\d{9}$/.test(afm)){ flashToast('Το ΑΦΜ πρέπει να έχει ακριβώς 9 ψηφία.'); return; }
+      if(supplyNumber && !/^\d{1,11}$/.test(supplyNumber)){ flashToast('Ο αριθμός παροχής πρέπει να έχει έως 11 ψηφία.'); return; }
+      if(!description.trim()){ flashToast('Συμπλήρωσε περιγραφή αλλαγής.'); return; }
       const fields = {
         lastName: lastName.trim(), firstName: firstName.trim(), afm, supplyNumber,
         contactInfo, contactPersonName, description: description.trim()
@@ -4451,6 +4486,15 @@ document.addEventListener('click', async (ev)=>{
       if(changeTypeCbs.length){
         fields.changeTypes = [...changeTypeCbs].filter(cb=>cb.checked).map(cb=>cb.value);
         fields.changeTypeOther = fields.changeTypes.includes('other') ? (document.getElementById('edit-changetype-other-text')?.value||'').trim().toUpperCase() : '';
+      }
+      const projectSel = document.getElementById('edit-project');
+      if(projectSel){
+        if(projectSel.value === OTHER_ID){
+          fields.changeTypes = []; fields.changeTypeOther = ''; // "ΑΛΛΟ" requests carry no change type
+        } else if(!fields.changeTypes || !fields.changeTypes.length){
+          flashToast('Διάλεξε είδος αλλαγής (ή άλλαξε την καρτέλα σε ΑΛΛΟ).'); return;
+        }
+        if(projectSel.value !== pid) fields.projectId = projectSel.value;
       }
       const supplyTypeRbs = document.querySelectorAll('.edit-supplytype-rb');
       if(supplyTypeRbs.length){
@@ -4782,6 +4826,11 @@ document.addEventListener('change', (ev)=>{
       state.changeTypeFilter = state.changeTypeFilter.filter(v => v !== val);
     }
     render();
+  }
+  if(ev.target.id === 'edit-project'){
+    const wrap = document.getElementById('edit-types-wrap');
+    if(wrap) wrap.style.display = ev.target.value === OTHER_ID ? 'none' : '';
+    return;
   }
   if(ev.target.id === 'in-changetype-other-cb' || ev.target.id === 'edit-changetype-other-cb'){
     // Deliberately NOT calling render() — these checkboxes live in an
