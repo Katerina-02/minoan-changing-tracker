@@ -254,6 +254,16 @@
   .entry-completed-date{margin-top:5px; font-size:12px; color:var(--done);}
   .entry-deleted-note{margin-top:5px; font-size:12px; color:var(--danger);}
   .entry-contact-note{margin-top:8px; font-size:10.5px; color:var(--ink-soft); font-style:italic;}
+  .trend-controls{display:flex; gap:18px; flex-wrap:wrap; align-items:center; margin:0 0 14px;}
+  .trend-controls .mode-tabs{margin:0;}
+  .trend-card{background:var(--card,#fff); border:1px solid var(--line); border-radius:14px; padding:16px 18px; margin-bottom:18px;}
+  .trend-card svg{width:100%; height:auto; display:block;}
+  .trend-card svg text{font-family:inherit; fill:var(--ink-soft); font-size:11px;}
+  .trend-card svg .t-val{fill:var(--ink); font-weight:600;}
+  .trend-legend{display:flex; gap:16px; font-size:12.5px; color:var(--ink-soft); margin:0 0 6px; flex-wrap:wrap;}
+  .trend-legend i{display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:-1px;}
+  .kpi-delta{font-size:12px; margin-top:6px; font-weight:600;}
+  .kpi-delta.good{color:var(--done);} .kpi-delta.bad{color:var(--danger);} .kpi-delta.flat{color:var(--ink-soft); font-weight:400;}
   .mode-tabs{display:flex; gap:6px; margin:4px 0 16px; flex-wrap:wrap;}
   .mode-tabs button{border:1px solid var(--line); background:var(--card,#fff); color:var(--ink-soft); border-radius:999px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer;}
   .mode-tabs button.active{background:var(--accent); border-color:var(--accent); color:#fff;}
@@ -636,6 +646,8 @@ const state = {
   toast: null,
   searchQuery: '',
   contactsSearchQuery: '',
+  statsScope: 'changes',     // 'changes' | 'members' | 'everything' — what the trend section counts
+  statsMonths: 6,            // how many months the trend charts cover
   contactsMode: 'people',    // 'people' | 'rows' (raw member-database rows) | 'dups' (duplicate finder)
   editingMemberId: null,     // member row being edited inline
   addingMember: false,       // "new row" form open
@@ -2756,6 +2768,210 @@ function renderPieChart(segments){
   </div>`;
 }
 
+/* ---------- statistics: trend over time ---------- */
+
+function trendEntries(){
+  const changes = [];
+  PROJECTS.forEach(p => (state.entries[p.id]||[]).forEach(e => changes.push(e)));
+  const members = state.entries[MEMBERSHIP_BUCKET] || [];
+  return state.statsScope === 'members' ? members : state.statsScope === 'everything' ? changes.concat(members) : changes;
+}
+
+function monthKeysBack(n){
+  const now = new Date();
+  let y = now.getFullYear(), m = now.getMonth() + 1;
+  const keys = [];
+  for(let i = 0; i < n; i++){
+    keys.unshift(`${y}-${String(m).padStart(2,'0')}`);
+    m--; if(m === 0){ m = 12; y--; }
+  }
+  return keys;
+}
+
+function monthLabel(key, withYear){
+  const [y, m] = key.split('-').map(Number);
+  const l = new Date(y, m - 1, 1).toLocaleDateString('el-GR', {month:'short'}).replace('.', '');
+  return withYear || m === 1 ? `${l} ${String(y).slice(2)}` : l;
+}
+
+// One point per month: new requests, completions, how many were still open at the month's end,
+// and the average days a completed request took. Open = registered by then and not yet done/deleted.
+function trendSeries(list, months){
+  const upTo = key => key + '-31';
+  return monthKeysBack(months).map(key => {
+    const end = upTo(key);
+    const newCount = list.filter(e => (e.date || '').slice(0,7) === key).length;
+    const doneNow = list.filter(e => e.status === 'done' && (e.completedDate || '').slice(0,7) === key);
+    const open = list.filter(e => (e.date || '9999') <= end
+      && !(e.status === 'done' && e.completedDate && e.completedDate <= end)
+      && !(e.status === 'deleted' && e.deletedDate && e.deletedDate <= end)).length;
+    const days = doneNow.map(e => daysBetween(e.date, e.completedDate)).filter(n => !isNaN(n) && n >= 0);
+    return {key, label: monthLabel(key, months > 6), newCount, doneCount: doneNow.length, open,
+      avgDays: days.length ? Math.round(days.reduce((a,b) => a+b, 0) / days.length) : null};
+  });
+}
+
+function niceScale(maxV){
+  const steps = [1,2,5,10,20,25,50,100,200,250,500,1000];
+  const step = steps.find(st => st * 4 >= maxV) || 1000;
+  return {max: step * 4, ticks: [0,1,2,3,4].map(i => i * step)};
+}
+
+const CHART = {W: 640, H: 230, L: 34, R: 12, T: 14, B: 28};
+
+function chartGrid(scale){
+  const {W, H, L, R, T, B} = CHART;
+  const y = v => T + (H - T - B) * (1 - v / scale.max);
+  return {y, svg: scale.ticks.map(t => `<line x1="${L}" x2="${W-R}" y1="${y(t)}" y2="${y(t)}" style="stroke:var(--line);" stroke-width="1"${t===0?'':' stroke-dasharray="3 4"'}/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`).join('')};
+}
+
+function renderTrendBars(series){
+  const {W, H, L, R, T, B} = CHART;
+  const scale = niceScale(Math.max(1, ...series.flatMap(p => [p.newCount, p.doneCount])));
+  const g = chartGrid(scale);
+  const slot = (W - L - R) / series.length;
+  const bw = Math.min(26, slot * 0.34);
+  const labelAll = series.length <= 8;
+  const bar = (x, v, color, name, p) => {
+    const h = Math.max(0, (H - T - B) - (g.y(v) - T));
+    const top = H - B - h;
+    if(v === 0) return '';
+    const r = Math.min(4, bw / 2, h);
+    return `<path d="M${x} ${H-B} V${top + r} Q${x} ${top} ${x + r} ${top} H${x + bw - r} Q${x + bw} ${top} ${x + bw} ${top + r} V${H-B} Z" style="fill:${color};"><title>${esc(p.label)}: ${name} ${v}</title></path>` +
+      (labelAll ? `<text class="t-val" x="${x + bw/2}" y="${top - 4}" text-anchor="middle">${v}</text>` : '');
+  };
+  const groups = series.map((p, i) => {
+    const cx = L + slot * i + slot / 2;
+    return bar(cx - bw - 1, p.newCount, 'var(--accent)', 'νέα', p) + bar(cx + 1, p.doneCount, 'var(--done)', 'ολοκληρώθηκαν', p) +
+      `<text x="${cx}" y="${H - 9}" text-anchor="middle">${esc(p.label)}</text>`;
+  }).join('');
+  return `<div class="trend-legend"><span><i style="background:var(--accent)"></i>Νέα αιτήματα</span><span><i style="background:var(--done)"></i>Ολοκληρώθηκαν</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Νέα αιτήματα και ολοκληρώσεις ανά μήνα">${g.svg}${groups}</svg>`;
+}
+
+function renderTrendBacklog(series){
+  const {W, H, L, R, T, B} = CHART;
+  const scale = niceScale(Math.max(1, ...series.map(p => p.open)));
+  const g = chartGrid(scale);
+  const n = series.length;
+  const x = i => n === 1 ? (L + W - R) / 2 : L + (W - L - R) * i / (n - 1);
+  const pts = series.map((p, i) => [x(i), g.y(p.open)]);
+  const line = pts.map(([px, py], i) => (i ? 'L' : 'M') + px.toFixed(1) + ' ' + py.toFixed(1)).join(' ');
+  const area = `${line} L${pts[n-1][0].toFixed(1)} ${H - B} L${pts[0][0].toFixed(1)} ${H - B} Z`;
+  const dots = series.map((p, i) => `<circle cx="${pts[i][0]}" cy="${pts[i][1]}" r="4" style="fill:var(--partial); stroke:var(--card,#fff);" stroke-width="2"><title>${esc(p.label)}: ${p.open} ανοιχτά</title></circle>`).join('');
+  const last = series[n-1];
+  const labels = series.map((p, i) => (n <= 8 || i % 2 === n % 2 ? `<text x="${x(i)}" y="${H - 9}" text-anchor="middle">${esc(p.label)}</text>` : '')).join('');
+  return `<div class="trend-legend"><span><i style="background:var(--partial)"></i>Ανοιχτά αιτήματα στο τέλος κάθε μήνα</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Εξέλιξη ανοιχτών αιτημάτων">${g.svg}
+      <path d="${area}" style="fill:var(--partial); opacity:.14;"/>
+      <path d="${line}" fill="none" style="stroke:var(--partial);" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${dots}${labels}
+      <text class="t-val" x="${pts[n-1][0]}" y="${pts[n-1][1] - 10}" text-anchor="end">${last.open}</text>
+    </svg>`;
+}
+
+function deltaChip(now, before, goodWhen, unit=''){
+  if(before === null || before === undefined || now === null) return '<div class="kpi-delta flat">—</div>';
+  const d = now - before;
+  if(d === 0) return `<div class="kpi-delta flat">= όπως τον προηγούμενο μήνα</div>`;
+  const good = goodWhen === 'up' ? d > 0 : goodWhen === 'down' ? d < 0 : null;
+  return `<div class="kpi-delta ${good === null ? 'flat' : good ? 'good' : 'bad'}">${d > 0 ? '▲ +' : '▼ '}${d}${unit} από τον προηγούμενο μήνα</div>`;
+}
+
+function ageingBuckets(list){
+  const today = todayISO();
+  const buckets = [['0–30 ημέρες',0,30],['31–60',31,60],['61–90',61,90],['91–180',91,180],['Πάνω από 180',181,1e9]];
+  const open = list.filter(e => e.status === 'pending' || e.status === 'partial');
+  return buckets.map(([label, lo, hi], i) => ({label, opacity: 0.3 + i * 0.175,
+    count: open.filter(e => { const a = daysBetween(e.date, today); return a >= lo && a <= hi; }).length}));
+}
+
+function barRows(rows, colorFn, valueFn){
+  const max = Math.max(1, ...rows.map(r => r.value));
+  return rows.map(r => `<div class="stat-bar-row">
+      <div class="bar-label" title="${esc(r.label)}">${esc(r.label)}</div>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.round(r.value / max * 100)}%; ${colorFn(r)}"></div></div>
+      <div class="bar-count" style="width:${r.wide ? 70 : 34}px;">${valueFn ? valueFn(r) : r.value}</div>
+    </div>`).join('') || '<div class="muted">Δεν υπάρχουν δεδομένα.</div>';
+}
+
+function renderTrendSection(){
+  const list = trendEntries();
+  const series = trendSeries(list, state.statsMonths);
+  const cur = series[series.length - 1], prev = series[series.length - 2] || null;
+  const openNow = list.filter(e => e.status === 'pending' || e.status === 'partial').length;
+  const urgentNow = list.filter(e => e.isUrgent && (e.status === 'pending' || e.status === 'partial')).length;
+  const tab = (key, value, label, current) => `<button class="${current === value ? 'active' : ''}" data-action="${key}" data-value="${value}">${label}</button>`;
+
+  // average days to complete, per tab
+  const tabScopes = [
+    ...REAL_PROJECTS.map(p => ({name:p.name, color:p.color, list: scopeEntries(p.id).map(x => x.e)})),
+    ...CHECK_TABS.map(t => ({name:t.name, color:t.color, list: scopeEntries(t.id).map(x => x.e)})),
+    {name:'ΑΛΛΟ', color:'r9', list: state.entries[OTHER_ID] || []},
+    {name:'ΝΕΑ ΜΕΛΗ', color:'r10', list: state.entries[MEMBERSHIP_BUCKET] || []},
+  ];
+  const avgRows = tabScopes.map(t => {
+    const d = t.list.filter(e => e.status === 'done').map(e => daysBetween(e.date, e.completedDate)).filter(n => !isNaN(n) && n >= 0);
+    return {label: t.name, color: t.color, wide: true, n: d.length, value: d.length ? Math.round(d.reduce((a,b) => a+b, 0) / d.length) : 0};
+  }).filter(r => r.n > 0);
+
+  // most frequent change types (change requests only)
+  const typeCounts = CHANGE_TYPES.map(t => {
+    const hit = PROJECTS.flatMap(p => state.entries[p.id] || []).filter(e => e.status !== 'deleted' && (e.changeTypes || []).includes(t.id));
+    return {label: t.label, value: hit.length, open: hit.filter(e => e.status === 'pending' || e.status === 'partial').length, wide: true};
+  }).filter(r => r.value > 0).sort((a,b) => b.value - a.value).slice(0, 8);
+
+  // who registered the requests in the chosen period
+  const firstKey = series[0].key;
+  const byUser = {};
+  list.forEach(e => { if(e.createdByEmail && (e.createdAt || e.date || '').slice(0,7) >= firstKey) byUser[e.createdByEmail] = (byUser[e.createdByEmail] || 0) + 1; });
+  const userRows = Object.entries(byUser).map(([email, value]) => ({label: creatorLabel(email), value})).sort((a,b) => b.value - a.value);
+
+  const ageing = ageingBuckets(list);
+  return `
+    <div class="stat-section-title">Εξέλιξη στον χρόνο</div>
+    <div class="trend-controls">
+      <div class="mode-tabs">${tab('stats-scope','changes','Αλλαγές',state.statsScope)}${tab('stats-scope','members','Νέα μέλη',state.statsScope)}${tab('stats-scope','everything','Όλα',state.statsScope)}</div>
+      <div class="mode-tabs">${[3,6,12].map(n => tab('stats-range', n, n + ' μήνες', state.statsMonths)).join('')}</div>
+      <button class="btn btn-sm btn-quiet" data-action="stats-export">⬇ Αναφορά Excel</button>
+    </div>
+    <div class="stats-grid">
+      <div class="stat-card"><div class="stat-number">${cur.newCount}</div><div class="stat-label">Νέα αιτήματα αυτόν τον μήνα</div>${deltaChip(cur.newCount, prev && prev.newCount, null)}</div>
+      <div class="stat-card"><div class="stat-number">${cur.doneCount}</div><div class="stat-label">Ολοκληρώσεις αυτόν τον μήνα</div>${deltaChip(cur.doneCount, prev && prev.doneCount, 'up')}</div>
+      <div class="stat-card"><div class="stat-number">${openNow}</div><div class="stat-label">Ανοιχτά τώρα</div>${deltaChip(openNow, prev && prev.open, 'down')}</div>
+      <div class="stat-card"><div class="stat-number">${cur.avgDays !== null ? cur.avgDays : '—'}</div><div class="stat-label">Μέσος χρόνος ολοκλήρωσης αυτού του μήνα (ημέρες)</div>${deltaChip(cur.avgDays, prev && prev.avgDays, 'down', ' ημ.')}</div>
+      <div class="stat-card"><div class="stat-number">${urgentNow}</div><div class="stat-label">Άμεσης προτεραιότητας σε εκκρεμότητα</div></div>
+    </div>
+    <div class="trend-card"><div class="stat-section-title" style="margin-bottom:6px;">Νέα αιτήματα και ολοκληρώσεις ανά μήνα</div>${renderTrendBars(series)}</div>
+    <div class="trend-card"><div class="stat-section-title" style="margin-bottom:6px;">Πόσα αιτήματα είναι ανοιχτά (ουρά εργασίας)</div>${renderTrendBacklog(series)}</div>
+    <div class="charts-row">
+      <div class="chart-card">
+        <div class="stat-section-title">Ηλικία ανοιχτών αιτημάτων</div>
+        <div class="stat-bars" style="margin-bottom:0;">${barRows(ageing.map(a => ({label:a.label, value:a.count, opacity:a.opacity})), r => `background:var(--partial); opacity:${r.opacity};`)}</div>
+      </div>
+      <div class="chart-card">
+        <div class="stat-section-title">Μέσος χρόνος ολοκλήρωσης ανά καρτέλα (ημέρες)</div>
+        <div class="stat-bars" style="margin-bottom:0;">${barRows(avgRows, r => `background:${TAB_COLORWAYS[r.color].c};`, r => r.value + ' <span style="opacity:.6">(' + r.n + ')</span>')}</div>
+      </div>
+    </div>
+    <div class="charts-row">
+      <div class="chart-card">
+        <div class="stat-section-title">Πιο συχνά είδη αλλαγής <span class="muted" style="font-weight:400;">(σύνολο · ανοιχτά)</span></div>
+        <div class="stat-bars" style="margin-bottom:0;">${barRows(typeCounts, () => 'background:var(--accent);', r => r.value + ' <span style="opacity:.6">· ' + r.open + '</span>')}</div>
+      </div>
+      <div class="chart-card">
+        <div class="stat-section-title">Καταχωρήσεις ανά χρήστη <span class="muted" style="font-weight:400;">(στην περίοδο)</span></div>
+        <div class="stat-bars" style="margin-bottom:0;">${barRows(userRows, () => 'background:var(--teal);')}</div>
+      </div>
+    </div>`;
+}
+
+function exportTrendXlsx(){
+  const series = trendSeries(trendEntries(), state.statsMonths);
+  const rows = series.map(p => ({'Μήνας': p.key, 'Νέα αιτήματα': p.newCount, 'Ολοκληρώθηκαν': p.doneCount, 'Ανοιχτά στο τέλος του μήνα': p.open, 'Μέσος χρόνος ολοκλήρωσης (ημέρες)': p.avgDays === null ? '' : p.avgDays}));
+  downloadXlsx('Στατιστικά εξέλιξης.xlsx', 'Εξέλιξη', rows);
+}
+
 function renderMonthlyChart(doneList){
   const months = [];
   for(let i=5; i>=0; i--){
@@ -2893,6 +3109,8 @@ function renderStats(){
         <div style="font-size:12.5px; color:var(--ink-soft); margin-top:2px;">${esc((PROJECTS.find(p=>p.id===oldest.projectId)||{}).name || '')} · καταχωρήθηκε ${toDisplayDate(oldest.e.date)}</div>
       </div>` : ''}
 
+      ${renderTrendSection()}
+
       <div class="charts-row">
         <div class="chart-card">
           <div class="stat-section-title">Κατάσταση αλλαγών</div>
@@ -2902,10 +3120,6 @@ function renderStats(){
             {label:'Ολοκληρώθηκαν', value: done.length, color:'#189A57'},
             {label:'Διαγράφηκαν', value: deleted.length, color:'#D64545'},
           ])}
-        </div>
-        <div class="chart-card">
-          <div class="stat-section-title">Ολοκληρώσεις τους τελευταίους 6 μήνες</div>
-          ${renderMonthlyChart(done.map(x=>x.e))}
         </div>
       </div>
 
@@ -3894,6 +4108,9 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='stats-scope'){ state.statsScope = btn.dataset.value; render(); return; }
+    if(action==='stats-range'){ state.statsMonths = Number(btn.dataset.value); render(); return; }
+    if(action==='stats-export'){ exportTrendXlsx(); return; }
     if(action==='contacts-mode'){ state.contactsMode = btn.dataset.mode; state.editingMemberId = null; state.addingMember = false; render(); return; }
     if(action==='member-edit'){ state.editingMemberId = id; state.addingMember = false; render(); return; }
     if(action==='member-edit-cancel'){ state.editingMemberId = null; render(); return; }
