@@ -21,6 +21,8 @@ export async function proxy(req: NextRequest) {
 
   if (pathname.startsWith("/api/")) {
     if (pathname === "/api/login") return NextResponse.next();
+    // Called by Vercel Cron, not by a logged-in person; the route checks CRON_SECRET itself.
+    if (pathname.startsWith("/api/cron/")) return NextResponse.next();
     const ok = await hasValidSession(req);
     if (!ok) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.next();
