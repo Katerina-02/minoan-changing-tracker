@@ -32,8 +32,9 @@ model Entry {
   completedDate       DateTime? @db.Date
   deletedDate         DateTime? @db.Date
   deleteReason        String?
-  fileUrl             String?
+  fileUrl             String?   // legacy single attachment — superseded by attachments (kept, no longer read)
   fileName            String?
+  attachments         Json      @default("[]") // [{url, name}] — any number of files per request
   membershipChecklist Json?     @default("{}")
   isVulnerable        Boolean   @default(false) // "νέο μέλος" only — ευάλωτος καταναλωτής
   isDistrictHeating   Boolean   @default(false) // "νέο μέλος" only — τηλεθέρμανση
@@ -83,4 +84,18 @@ model Member {
 
   @@index([afm])
   @@index([supplyNumber])
+}
+
+// Per-request audit trail: who created / changed / completed / deleted it, and when.
+// No foreign key on purpose — events are removed together with a hard-deleted entry.
+model EntryEvent {
+  id      String   @id @default(cuid())
+  entryId String
+  at      DateTime @default(now())
+  byEmail String?
+  action  String   // created | updated | status
+  changes Json     @default("[]") // [{field, from, to}]
+
+  @@index([entryId])
+  @@index([at])
 }

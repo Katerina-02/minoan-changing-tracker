@@ -254,6 +254,13 @@
   .entry-completed-date{margin-top:5px; font-size:12px; color:var(--done);}
   .entry-deleted-note{margin-top:5px; font-size:12px; color:var(--danger);}
   .entry-contact-note{margin-top:8px; font-size:10.5px; color:var(--ink-soft); font-style:italic;}
+  .entry-tools{margin-top:8px; display:flex; gap:14px; flex-wrap:wrap; font-size:12px;}
+  .entry-tools button{background:none; border:none; padding:0; color:var(--ink-soft); cursor:pointer; font:inherit; text-decoration:underline; text-decoration-style:dotted;}
+  .entry-tools button:hover{color:var(--accent);}
+  .entry-history{margin-top:8px; padding:8px 12px; border-left:3px solid var(--line); background:var(--bg); border-radius:0 8px 8px 0; font-size:12.5px; line-height:1.5;}
+  .entry-history .h-row{padding:3px 0;}
+  .entry-history .h-when{color:var(--ink-soft); font-size:11.5px;}
+  .entry-history .h-chg{margin-left:10px; color:var(--ink);}
   .entry-attachment{margin-top:6px; font-size:12.5px;}
   .entry-attachment a{color:var(--accent); text-decoration:underline;}
   .entry-actions{display:flex; flex-direction:column; gap:6px; flex-shrink:0; min-width:118px; align-items:stretch;}
@@ -576,6 +583,8 @@ const TAB_COLORWAYS = {
 })();
 
 const state = {
+  history: {},               // entry id → events (loaded on demand); a key's presence = panel open
+  selected: {},              // "bucketId|entryId" → true — multi-select (bulk actions)
   page: 'home',              // 'home' | 'view' | 'membershipView' | 'search' | 'contacts' | 'stats' | 'account'
   homeFormType: 'change',    // 'change' | 'membership' — which form is showing on the Καταχώρηση page
   homeSelectedProject: PROJECTS[0].id,
@@ -697,7 +706,7 @@ function entryToExportRow(e, opts={}){
   row['Αιτιολογία διαγραφής'] = e.status === 'deleted' ? (e.deleteReason || '') : '';
   row['Μήνες σε εκκρεμότητα'] = isStale(e) ? monthsActive(e) : '';
   row['Αρ. Αναφοράς'] = refNumber(e);
-  row['Σύνδεσμος αρχείου'] = e.fileUrl ? (window.location.origin + attachmentViewUrl(e)) : '';
+  row['Σύνδεσμος αρχείου'] = filesOf(e).map((f,i) => window.location.origin + attachmentViewUrl(e, i)).join('\n');
   row['Καταχωρήθηκε από'] = e.createdByEmail ? creatorLabel(e.createdByEmail) : '';
   return row;
 }
@@ -930,6 +939,182 @@ function exportXlsx(target){
 
 /* ---------- Excel import ---------- */
 
+/* ---------- history (audit trail) of a request ---------- */
+
+const HISTORY_FIELD_LABELS = {
+  status:'Κατάσταση', lastName:'Επώνυμο', firstName:'Όνομα', afm:'ΑΦΜ', supplyNumber:'Αρ. παροχής',
+  contactInfo:'Στοιχεία επικοινωνίας', contactPersonName:'Επικοινωνία με', description:'Περιγραφή',
+  projectId:'Έργο', changeTypes:'Είδος αλλαγής', changeTypeOther:'Είδος αλλαγής (άλλο)', supplyType:'Είδος παροχής',
+  isUrgent:'Άμεση προτεραιότητα', isNetBilling:'Net billing', isVulnerable:'Ευάλωτος καταναλωτής',
+  isDistrictHeating:'Τηλεθέρμανση', isArvi:'Άρβη', completedDate:'Ημερομηνία ολοκλήρωσης', deletedDate:'Ημερομηνία διαγραφής',
+  deleteReason:'Αιτιολογία διαγραφής', partialNotes:'Σχόλια μερικής εκτέλεσης', membershipChecklist:'Προϋποθέσεις ένταξης',
+  attachmentsAdded:'Προστέθηκαν αρχεία', attachmentsRemoved:'Αφαιρέθηκαν αρχεία',
+};
+
+function historyValue(field, v){
+  if(v === null || v === undefined || v === '') return '—';
+  if(field === 'status') return STATUS_LABEL[v] || v;
+  if(typeof v === 'boolean') return v ? 'ΝΑΙ' : 'ΟΧΙ';
+  if(field === 'projectId'){ const p = PROJECTS.find(x => x.id === v); return p ? p.name : String(v); }
+  if(field === 'changeTypes') return (v.length ? v.map(id => (CHANGE_TYPES.find(c => c.id === id)||{label:id}).label).join(', ') : '—');
+  if(field === 'supplyType'){ const t = SUPPLY_TYPES.find(x => x.id === v); return t ? t.label : v; }
+  if(field === 'completedDate' || field === 'deletedDate') return toDisplayDate(String(v).slice(0,10));
+  if(field === 'attachmentsAdded' || field === 'attachmentsRemoved') return v.join(', ');
+  if(field === 'partialNotes') return v.length + ' σχόλι' + (v.length === 1 ? 'ο' : 'α');
+  if(field === 'membershipChecklist'){
+    const labels = {account:'λογαριασμός', afm:'ΑΦΜ', application:'αίτηση', agreement:'συμφωνητικό'};
+    const done = Object.keys(labels).filter(k => v[k]).map(k => labels[k]);
+    return done.length ? done.join(', ') : 'καμία';
+  }
+  return String(v);
+}
+
+function describeChange(c){
+  const label = HISTORY_FIELD_LABELS[c.field] || c.field;
+  if(c.field === 'partialNotes'){
+    const from = Array.isArray(c.from) ? c.from : [], to = Array.isArray(c.to) ? c.to : [];
+    if(to.length > from.length) return `${label}: προστέθηκε «${to[to.length-1].text}»`;
+    if(to.length < from.length) return `${label}: αφαιρέθηκε σχόλιο`;
+    return `${label}: τροποποιήθηκε`;
+  }
+  if(c.field === 'attachmentsAdded' || c.field === 'attachmentsRemoved') return `${label}: ${historyValue(c.field, c.from ?? c.to)}`;
+  if(c.field === 'description') return `${label}: «${c.from || ''}» → «${c.to || ''}»`;
+  return `${label}: ${historyValue(c.field, c.from)} → ${historyValue(c.field, c.to)}`;
+}
+
+function formatDateTime(iso){
+  if(!iso) return '';
+  return new Date(iso).toLocaleString('el-GR', {day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'});
+}
+
+// [{when, who, lines[]}] — the creation is derived from the entry itself, the rest from the stored events.
+function historyRows(e){
+  const rows = [{when: e.createdAt, who: e.createdByEmail, lines: ['Καταχωρήθηκε']}];
+  const evs = Array.isArray(state.history[e.id]) ? state.history[e.id] : [];
+  evs.forEach(ev => {
+    const changes = Array.isArray(ev.changes) ? ev.changes : [];
+    rows.push({when: ev.at, who: ev.byEmail, lines: changes.map(describeChange)});
+  });
+  return rows;
+}
+
+function renderHistoryPanel(e){
+  const events = state.history[e.id];
+  if(events === undefined) return '';
+  if(events === 'loading') return `<div class="entry-history muted">Φόρτωση ιστορικού…</div>`;
+  return `<div class="entry-history">${historyRows(e).map(r => `
+    <div class="h-row">
+      <span class="h-when">${esc(formatDateTime(r.when))}${r.who ? ' · ' + esc(creatorLabel(r.who)) : ''}</span>
+      ${r.lines.map(l => `<div class="h-chg">${esc(l)}</div>`).join('')}
+    </div>`).join('')}</div>`;
+}
+
+async function loadHistory(id){
+  try{
+    const res = await fetch('/api/entries/' + encodeURIComponent(id) + '/history', {cache:'no-store'});
+    if(!res.ok) throw new Error('failed');
+    state.history[id] = await res.json();
+  }catch(err){
+    if(state.history[id] === 'loading') state.history[id] = [];
+  }
+  render();
+}
+
+function toggleHistory(id){
+  if(state.history[id] !== undefined){ delete state.history[id]; render(); return; }
+  state.history[id] = 'loading';
+  render();
+  loadHistory(id);
+}
+
+function entryTools(e){
+  return `<div class="entry-tools">
+    <button data-action="history-toggle" data-id="${e.id}">🕘 ${state.history[e.id] !== undefined ? 'Απόκρυψη ιστορικού' : 'Ιστορικό'}</button>
+    <button data-action="print-entry" data-id="${e.id}">🖨 Πλήρες φύλλο / PDF</button>
+  </div>${renderHistoryPanel(e)}`;
+}
+
+function findEntryAnywhere(id){
+  for(const k of Object.keys(state.entries)){
+    const e = (state.entries[k] || []).find(x => x.id === id);
+    if(e) return {e, bucket: k};
+  }
+  return null;
+}
+
+// Full single-request sheet: every detail, the description, comments, attachments and the whole
+// history. The downloaded page opens the print dialog by itself, so "Save as PDF" is one click.
+async function printEntrySheet(id){
+  const found = findEntryAnywhere(id);
+  if(!found) return;
+  const {e, bucket} = found;
+  let events = [];
+  try{
+    const res = await fetch('/api/entries/' + encodeURIComponent(id) + '/history', {cache:'no-store'});
+    if(res.ok) events = await res.json();
+  }catch(err){ /* print without history */ }
+  const saved = state.history[id];
+  state.history[id] = events;
+  const hist = historyRows(e);
+  if(saved === undefined) delete state.history[id]; else state.history[id] = saved;
+
+  const proj = PROJECTS.find(p => p.id === (e.projectId || bucket));
+  const isMembership = e.type === 'membership';
+  const notes = partialNotesOf(e);
+  const details = [
+    ['Αρ. Αναφοράς', refNumber(e)],
+    ['Κατάσταση', STATUS_LABEL[e.status] || e.status],
+    ['Ημερομηνία αιτήματος', toDisplayDate(e.date)],
+    ['Ονοματεπώνυμο', fullName(e)],
+    ['ΑΦΜ', e.afm],
+    ['Αριθμός παροχής', e.supplyNumber],
+    ['Έργο', isMembership ? (e.status === 'done' && proj ? proj.name : '') : (proj ? proj.name : '')],
+    ['Στοιχεία επικοινωνίας', e.contactInfo],
+    ['Επικοινωνία με', e.contactPersonName],
+    ['Είδος αλλαγής', isMembership ? '' : changeTypesLabel(e)],
+    ['Είδος παροχής', isMembership ? supplyTypeLabel(e) : ''],
+    ['Ιδιότητες', isMembership ? entryFlagsLabel(e) : ''],
+    ['Άμεση προτεραιότητα', e.isUrgent ? 'ΝΑΙ' : ''],
+    ['Ολοκληρώθηκε στις', e.status === 'done' ? toDisplayDate(e.completedDate) : ''],
+    ['Διαγράφηκε στις', e.status === 'deleted' ? toDisplayDate(e.deletedDate) : ''],
+    ['Αιτιολογία διαγραφής', e.status === 'deleted' ? e.deleteReason : ''],
+    ['Καταχωρήθηκε από', e.createdByEmail ? creatorLabel(e.createdByEmail) : ''],
+    ['Συνημμένα', filesOf(e).map(x => x.name).join(', ')],
+  ].filter(([, v]) => v).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(String(v))}</td></tr>`).join('');
+  const html = `<!DOCTYPE html><html lang="el"><head><meta charset="UTF-8"><title>Αίτημα ${esc(refNumber(e))} — ${esc(fullName(e))}</title>
+<style>
+  body{font-family:Arial, Helvetica, sans-serif; padding:32px; color:#111; max-width:760px; margin:0 auto;}
+  .ribbon{height:5px; background:linear-gradient(90deg,#1868DB 0%,#1868DB 33%,#189A57 33%,#189A57 66%,#F2790A 66%); margin-bottom:20px;}
+  h1{font-size:18px; margin:0 0 2px;} h2{font-size:14px; margin:22px 0 6px; border-bottom:1px solid #bbb; padding-bottom:3px;}
+  .sub{font-size:12.5px; color:#555; margin-bottom:16px;}
+  table{width:100%; border-collapse:collapse;} td{padding:6px 4px; border-bottom:1px solid #e3e3e3; font-size:13px; vertical-align:top;}
+  td.k{width:190px; color:#555; font-weight:600;}
+  .desc{white-space:pre-wrap; font-size:13.5px; line-height:1.5;}
+  .h{font-size:12.5px; margin-bottom:6px;} .h .w{color:#666;}
+  @media print{ body{padding:8mm;} }
+</style></head><body>
+  <div class="ribbon"></div>
+  <h1>Μινώα Ενεργειακή Κοινότητα — Φύλλο αιτήματος</h1>
+  <div class="sub">Εκτυπώθηκε ${esc(formatDateTime(new Date().toISOString()))}</div>
+  <table>${details}</table>
+  <h2>Περιγραφή</h2><div class="desc">${esc(e.description || '—')}</div>
+  ${notes.length ? `<h2>Σχόλια μερικής εκτέλεσης</h2>${notes.map(n => `<div class="h"><span class="w">${esc(toDisplayDate(n.date))}:</span> ${esc(n.text)}</div>`).join('')}` : ''}
+  <h2>Ιστορικό</h2>
+  ${hist.map(r => `<div class="h"><span class="w">${esc(formatDateTime(r.when))}${r.who ? ' · ' + esc(creatorLabel(r.who)) : ''}</span>${r.lines.map(l => `<div style="margin-left:12px;">${esc(l)}</div>`).join('')}</div>`).join('')}
+  <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 400); };<\/script>
+</body></html>`;
+  const blob = new Blob([html], {type: 'text/html'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Αίτημα ${refNumber(e)} - ${fullName(e).replace(/[\\/:*?"<>|]/g, '')}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(()=> URL.revokeObjectURL(url), 4000);
+  showToast('Κατέβηκε το φύλλο — άνοιξέ το και θα ανοίξει η εκτύπωση (διάλεξε «Αποθήκευση ως PDF» για PDF).');
+}
+
 function printEntryRows(title, rows){
   const rowsHtml = rows.map(({e, priority, projLabel}) => {
     const isMembership = e.type === 'membership';
@@ -951,7 +1136,7 @@ function printEntryRows(title, rows){
       ['Άμεση προτεραιότητα', e.isUrgent ? 'ΝΑΙ' : ''],
       ['Σε εκκρεμότητα', isStale(e) ? `${monthsActive(e)} μήνες` : ''],
       ['Καταχωρήθηκε από', e.createdByEmail ? creatorLabel(e.createdByEmail) : ''],
-      ['Συνημμένο', e.fileName],
+      ['Συνημμένα', filesOf(e).map(f => f.name).join(', ')],
     ].filter(([, v]) => v).map(([k, v]) => `<span class="p-kv"><b>${k}:</b> ${esc(String(v))}</span>`).join('');
     const notesHtml = notes.length
       ? `<div class="p-notes"><b>Σχόλια μερικής εκτέλεσης:</b>${notes.map(n => `<div>${toDisplayDate(n.date)}: ${esc(n.text)}</div>`).join('')}</div>`
@@ -1234,8 +1419,7 @@ function rowToEntry(row){
     completedDate: normDate(row.completedDate),
     deletedDate: normDate(row.deletedDate),
     deleteReason: row.deleteReason || null,
-    fileUrl: row.fileUrl || null,
-    fileName: row.fileName || null,
+    attachments: Array.isArray(row.attachments) ? row.attachments : [],
     membershipChecklist: row.membershipChecklist || {},
     isVulnerable: !!row.isVulnerable,
     isDistrictHeating: !!row.isDistrictHeating,
@@ -1246,6 +1430,7 @@ function rowToEntry(row){
     changeTypeOther: row.changeTypeOther || '',
     supplyType: row.supplyType || '',
     createdByEmail: row.createdByEmail || null,
+    createdAt: row.createdAt || null,
   };
 }
 
@@ -1267,6 +1452,7 @@ async function patchEntry(id, fields){
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify(fields)
     });
+    if(res.ok && Array.isArray(state.history[id])) loadHistory(id); // keep an open history panel current
     return res.ok;
   }catch(err){
     return false;
@@ -1534,7 +1720,7 @@ function currentEntries(){
   return state.entries[state.currentProject] || [];
 }
 
-async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNumber, contactInfo, contactPersonName, description, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling){
+async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNumber, contactInfo, contactPersonName, description, attachments, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling){
   if(state.entries[bucketId] === undefined){
     await loadEntries(bucketId);
   }
@@ -1545,7 +1731,7 @@ async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNu
     supplyNumber: supplyNumber.trim(), contactInfo: (contactInfo||'').trim(), contactPersonName: (contactPersonName||'').trim(),
     description: description.trim(),
     status: 'pending', partialNotes: [], completedDate: null,
-    fileUrl: fileUrl || null, fileName: fileName || null, membershipChecklist: {},
+    attachments: attachments || [], membershipChecklist: {},
     isVulnerable: isMembership ? !!isVulnerable : false,
     isDistrictHeating: isMembership ? !!isDistrictHeating : false,
     isArvi: isMembership ? !!isArvi : false,
@@ -1567,7 +1753,7 @@ async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNu
         id: entry.id, type, projectId: entry.projectId, date, lastName: entry.lastName, firstName: entry.firstName,
         afm: entry.afm, supplyNumber: entry.supplyNumber, contactInfo: entry.contactInfo,
         contactPersonName: entry.contactPersonName, description: entry.description,
-        fileUrl: entry.fileUrl, fileName: entry.fileName, isVulnerable: entry.isVulnerable,
+        attachments: entry.attachments, isVulnerable: entry.isVulnerable,
         isDistrictHeating: entry.isDistrictHeating, isArvi: entry.isArvi,
         isUrgent: entry.isUrgent, isNetBilling: entry.isNetBilling,
         changeTypes: entry.changeTypes, changeTypeOther: entry.changeTypeOther,
@@ -1578,6 +1764,21 @@ async function addEntry(bucketId, type, date, lastName, firstName, afm, supplyNu
   }catch(err){
     return false;
   }
+}
+
+// All files of a request: [{url, name}].
+function filesOf(e){ return Array.isArray(e.attachments) ? e.attachments : []; }
+
+// Uploads several Files one after the other. Returns {files:[{url,name}], failed}.
+async function uploadAttachments(fileList){
+  const files = [];
+  let failed = false;
+  for(const file of fileList){
+    const r = await uploadAttachment(file);
+    if(r.failed){ failed = true; break; }
+    if(r.url) files.push({url: r.url, name: r.name});
+  }
+  return {files, failed};
 }
 
 // Uploads a File to Blob storage and returns {url, name}. Takes the File
@@ -1616,12 +1817,14 @@ function askCompleteWithAttachment(e){
     wrap.innerHTML = `
       <div role="dialog" aria-modal="true" style="background:var(--surface); color:var(--ink); max-width:460px; width:100%; border-radius:14px; padding:22px 24px; box-shadow:0 12px 40px rgba(0,0,0,.25);">
         <div style="font-weight:700; font-size:16px; margin-bottom:10px;">Ολοκλήρωση αιτήματος</div>
-        <div style="font-size:14px; line-height:1.5; margin-bottom:6px;">Με την ολοκλήρωση του αιτήματος το συνημμένο αρχείο
-          <strong>«${esc(e.fileName || 'Αρχείο')}»</strong> θα <strong>διαγραφεί μόνιμα</strong> και δεν θα μπορεί να ανακτηθεί.</div>
-        <div style="font-size:13px; color:var(--ink-soft); margin-bottom:16px;">Αν το χρειάζεσαι, κατέβασέ το πρώτα.</div>
+        <div style="font-size:14px; line-height:1.5; margin-bottom:6px;">Με την ολοκλήρωση του αιτήματος ${filesOf(e).length === 1 ? 'το συνημμένο αρχείο' : 'τα συνημμένα αρχεία'}
+          <strong>${filesOf(e).map(f => '«' + esc(f.name) + '»').join(', ')}</strong> θα <strong>διαγραφ${filesOf(e).length === 1 ? 'εί' : 'ούν'} μόνιμα</strong> και δεν θα μπορεί να ανακτηθ${filesOf(e).length === 1 ? 'εί' : 'ούν'}.</div>
+        <div style="font-size:13px; color:var(--ink-soft); margin-bottom:10px;">Αν τα χρειάζεσαι, κατέβασέ τα πρώτα.</div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px;">
+          ${filesOf(e).map((f,i) => `<a class="btn btn-sm btn-partial" data-ans="download" href="${esc(attachmentViewUrl(e, i))}" download="${esc(f.name)}" style="text-decoration:none;">Λήψη: ${esc(f.name)}</a>`).join('')}
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
           <button class="btn btn-quiet" data-ans="cancel">Ακύρωση</button>
-          <a class="btn btn-partial" data-ans="download" href="${esc(attachmentViewUrl(e))}" download="${esc(e.fileName || 'attachment')}" style="text-decoration:none;">Λήψη λογαριασμού</a>
           <button class="btn btn-primary" data-ans="continue">Συνέχεια</button>
         </div>
       </div>`;
@@ -1645,7 +1848,7 @@ async function markDone(id, projectId){
   const list = state.entries[projectId] || [];
   let e = list.find(x=>x.id===id);
   if(!e) return;
-  const hadFile = !!e.fileUrl;
+  const hadFile = filesOf(e).length > 0;
   if(hadFile){
     if(!(await askCompleteWithAttachment(e))) return;
     e = (state.entries[projectId] || []).find(x=>x.id===id); // the list may have been refreshed meanwhile
@@ -1654,7 +1857,7 @@ async function markDone(id, projectId){
   e.status = 'done';
   e.completedDate = todayISO();
   const fields = {status:'done', completedDate: e.completedDate};
-  if(hadFile){ e.fileUrl = null; e.fileName = null; fields.fileUrl = null; fields.fileName = null; } // the server deletes the stored file
+  if(hadFile){ e.attachments = []; fields.attachments = []; } // the server deletes the stored files
   render();
   const ok = await patchEntry(id, fields);
   if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.');
@@ -1664,14 +1867,14 @@ async function completeMembership(id, enrolledProjectId){
   const list = state.entries[MEMBERSHIP_BUCKET] || [];
   const e = list.find(x=>x.id===id);
   if(!e) return;
-  const hadFile = !!e.fileUrl;
+  const hadFile = filesOf(e).length > 0;
   if(hadFile && !(await askCompleteWithAttachment(e))) return;
   e.status = 'done';
   e.completedDate = todayISO();
   e.projectId = enrolledProjectId;
   e.membershipChecklist = {account:true, afm:true, application:true, agreement:true};
   const fields = {status:'done', completedDate: e.completedDate, projectId: enrolledProjectId, membershipChecklist: e.membershipChecklist};
-  if(hadFile){ e.fileUrl = null; e.fileName = null; fields.fileUrl = null; fields.fileName = null; }
+  if(hadFile){ e.attachments = []; fields.attachments = []; }
   state.membershipCompleteId = null;
   render();
   const ok = await patchEntry(id, fields);
@@ -2017,13 +2220,14 @@ function renderPartialNotes(e, projectId, readOnly=false){
   }).join('')}</div>`;
 }
 
-function attachmentViewUrl(e){
-  return '/api/files/' + encodeURIComponent(e.id);
+function attachmentViewUrl(e, i=0){
+  return '/api/files/' + encodeURIComponent(e.id) + (i ? '?i=' + i : '');
 }
 
 function renderAttachmentLink(e){
-  if(!e.fileUrl) return '';
-  return `<div class="entry-attachment"><a href="${esc(attachmentViewUrl(e))}" target="_blank" rel="noopener">📎 ${esc(e.fileName || 'Αρχείο')}</a></div>`;
+  const files = filesOf(e);
+  if(!files.length) return '';
+  return `<div class="entry-attachment">${files.map((f,i) => `<a href="${esc(attachmentViewUrl(e, i))}" target="_blank" rel="noopener" style="margin-right:12px;">📎 ${esc(f.name || 'Αρχείο')}</a>`).join('')}</div>`;
 }
 
 function renderEntry(e, projectId, priority, opts={}){
@@ -2177,16 +2381,16 @@ function renderEntry(e, projectId, priority, opts={}){
           </div>
         </div>
         <div class="field">
-          <label>📎 Επισυναπτόμενο αρχείο</label>
-          ${e.fileUrl ? `
+          <label>📎 Επισυναπτόμενα αρχεία</label>
+          ${filesOf(e).map((f,i) => `
             <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
-              <a href="${esc(attachmentViewUrl(e))}" target="_blank" rel="noopener" style="font-size:12.5px;">${esc(e.fileName || 'Τρέχον αρχείο')}</a>
+              <a href="${esc(attachmentViewUrl(e, i))}" target="_blank" rel="noopener" style="font-size:12.5px;">${esc(f.name || 'Αρχείο')}</a>
               <label style="display:flex; align-items:center; gap:4px; font-size:11.5px; color:var(--ink-soft); font-weight:400;">
-                <input type="checkbox" id="edit-remove-file"> Αφαίρεση
+                <input type="checkbox" class="edit-remove-file" value="${i}"> Αφαίρεση
               </label>
-            </div>` : ''}
-          <input type="file" id="edit-attachment" accept="application/pdf,image/*">
-          <div class="field-hint">${e.fileUrl ? 'Διάλεξε νέο αρχείο για αντικατάσταση, ή άφησέ το κενό.' : 'PDF ή εικόνα, έως 4MB.'}</div>
+            </div>`).join('')}
+          <input type="file" id="edit-attachment" accept="application/pdf,image/*" multiple>
+          <div class="field-hint">Μπορείς να προσθέσεις περισσότερα αρχεία (PDF ή εικόνα, έως 4MB το καθένα).</div>
         </div>
         <div style="display:flex; gap:8px;">
           <button class="btn btn-sm btn-primary" data-action="edit-save" data-id="${e.id}" data-project="${projectId}">Αποθήκευση</button>
@@ -2210,6 +2414,7 @@ function renderEntry(e, projectId, priority, opts={}){
         ${extra}
         ${editBox}
         ${membershipCompleteBox}
+        ${entryTools(e)}
       </div>
       <div class="entry-actions">${renderEntryActions(e, projectId)}</div>
     </div>`;
@@ -2879,8 +3084,8 @@ function renderHome(){
           <div class="field-hint" style="color:var(--ink-soft);">${isMembership ? 'Τσέκαρε ό,τι ισχύει: ευάλωτος καταναλωτής, τηλεθέρμανση, Άρβη ή/και Net billing. ' : ''}Η «Άμεση προτεραιότητα» βάζει το αίτημα πάνω από όλα τα υπόλοιπα της λίστας (#1).</div>
         </div>
         <div class="field">
-          <label for="in-attachment">📎 Επισύναψη αρχείου <span style="font-weight:400; opacity:.75;">(προαιρετικό — PDF ή εικόνα, έως 4MB)</span></label>
-          <input type="file" id="in-attachment" accept="application/pdf,image/*">
+          <label for="in-attachment">📎 Επισύναψη αρχείων <span style="font-weight:400; opacity:.75;">(προαιρετικό — PDF ή εικόνα, έως 4MB το καθένα, μπορείς να διαλέξεις πολλά)</span></label>
+          <input type="file" id="in-attachment" accept="application/pdf,image/*" multiple>
         </div>
         <button class="btn btn-primary btn-block" id="btn-add">${isMembership ? '+ Καταχώρηση αιτήματος ένταξης' : '+ Καταχώρηση αιτήματος'}</button>
       </div>
@@ -3319,6 +3524,8 @@ document.addEventListener('click', async (ev)=>{
     if(action==='download-template'){ downloadImportTemplate(); return; }
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
+    if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='print-entry'){ printEntrySheet(id); return; }
     if(action==='trigger-import'){ document.getElementById('import-file')?.click(); return; }
     if(action==='goto'){
       // "Αιτήματα αλλαγών" always opens on ΟΛΑ.
@@ -3453,9 +3660,8 @@ document.addEventListener('click', async (ev)=>{
       const contactPersonName = document.getElementById('edit-contact-name').value.trim();
       const description = document.getElementById('edit-desc').value;
       const attachmentInput = document.getElementById('edit-attachment');
-      const attachmentFile = (attachmentInput && attachmentInput.files && attachmentInput.files[0]) || null;
-      const removeFileEl = document.getElementById('edit-remove-file');
-      const removeFile = !!(removeFileEl && removeFileEl.checked);
+      const newFiles = attachmentInput && attachmentInput.files ? [...attachmentInput.files] : [];
+      const removeIdx = new Set([...document.querySelectorAll('.edit-remove-file:checked')].map(c => Number(c.value)));
       const vulnerableEl = document.getElementById('edit-vulnerable');
       const districtHeatingEl = document.getElementById('edit-district-heating');
       if(!lastName.trim() || !firstName.trim()){ showToast('Συμπλήρωσε επώνυμο και όνομα.'); return; }
@@ -3484,11 +3690,12 @@ document.addEventListener('click', async (ev)=>{
       if(supplyTypeRbs.length){
         fields.supplyType = document.querySelector('.edit-supplytype-rb:checked')?.value || '';
       }
-      if(attachmentFile){
-        const {url: fileUrl, name: fileName} = await uploadAttachment(attachmentFile);
-        if(fileUrl){ fields.fileUrl = fileUrl; fields.fileName = fileName; }
-      } else if(removeFile){
-        fields.fileUrl = null; fields.fileName = null;
+      if(newFiles.length || removeIdx.size){
+        const cur = (state.entries[pid] || []).find(x => x.id === id);
+        const kept = filesOf(cur || {}).filter((f, i) => !removeIdx.has(i));
+        const up = await uploadAttachments(newFiles);
+        if(up.failed) return; // the toast already told what went wrong; the edit form stays open
+        fields.attachments = [...kept, ...up.files];
       }
       updateEntryFields(id, pid, fields);
     }
@@ -3542,7 +3749,7 @@ document.addEventListener('click', async (ev)=>{
     const contactName = document.getElementById('in-contact-name').value;
     const desc = document.getElementById('in-desc').value;
     const attachmentInput = document.getElementById('in-attachment');
-    const attachmentFile = (attachmentInput && attachmentInput.files && attachmentInput.files[0]) || null;
+    const attachmentFiles = attachmentInput && attachmentInput.files ? [...attachmentInput.files] : [];
     const vulnerableEl = document.getElementById('in-vulnerable');
     const isVulnerable = !!(vulnerableEl && vulnerableEl.checked);
     const districtHeatingEl = document.getElementById('in-district-heating');
@@ -3616,8 +3823,8 @@ document.addEventListener('click', async (ev)=>{
       document.querySelectorAll('.in-supplytype-rb').forEach(rb => rb.checked = false);
       clearFieldErrors(['in-supply', 'in-lastname', 'in-firstname', 'in-afm', 'in-desc']);
     }, 0);
-    const {url: fileUrl, name: fileName} = await uploadAttachment(attachmentFile);
-    const entrySaved = await addEntry(bucketId, formType, date, lastName, firstName, afm, supplyNumber, contact, contactName, desc, fileUrl, fileName, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling);
+    const upload = await uploadAttachments(attachmentFiles);
+    const entrySaved = await addEntry(bucketId, formType, date, lastName, firstName, afm, supplyNumber, contact, contactName, desc, upload.files, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling);
     const contactSaved = await addOrUpdateContact(lastName, firstName, afm, contact, contactName, isMembership ? null : projectId);
     const memberSaved = entrySaved ? await saveMemberRow(afm, supplyNumber.trim(), lastName, firstName, contact, isMembership ? 'Αίτημα νέου μέλους' : (proj ? proj.name : '')) : true;
     state.submitting = false;

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { asAttachments } from "@/lib/history";
 
 // Multiple people poll these endpoints for live changes — never let the
 // platform or a browser cache a stale response.
@@ -61,8 +62,7 @@ export async function POST(request: NextRequest) {
       description: body.description || "",
       status: "pending",
       partialNotes: [],
-      fileUrl: body.fileUrl || null,
-      fileName: body.fileName || null,
+      attachments: asAttachments(body.attachments),
       isVulnerable: type === "membership" ? !!body.isVulnerable : false,
       isDistrictHeating: type === "membership" ? !!body.isDistrictHeating : false,
       isUrgent: !!body.isUrgent,

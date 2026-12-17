@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { del } from "@vercel/blob";
 import { db } from "@/lib/db";
+import { getSession } from "@/lib/auth";
+import { asAttachments, diffEntry, logEvent } from "@/lib/history";
 
 export const dynamic = "force-dynamic";
 
@@ -17,8 +19,7 @@ const PATCHABLE_FIELDS = [
   "completedDate",
   "deletedDate",
   "deleteReason",
-  "fileUrl",
-  "fileName",
+  "attachments",
   "projectId",
   "membershipChecklist",
   "isVulnerable",
@@ -36,6 +37,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const session = await getSession();
   const body = await request.json();
 
   const data: Record<string, unknown> = {};
@@ -43,9 +45,16 @@ export async function PATCH(
     if (!(field in body)) continue;
     if (field === "completedDate" || field === "deletedDate") {
       data[field] = body[field] ? new Date(body[field]) : null;
+    } else if (field === "attachments") {
+      data[field] = asAttachments(body[field]);
     } else {
       data[field] = body[field];
     }
+  }
+  // The legacy single-file columns are superseded by "attachments".
+  if ("attachments" in data) {
+    data.fileUrl = null;
+    data.fileName = null;
   }
 
   const existing = await db.entry.findUnique({ where: { id } });
@@ -53,13 +62,20 @@ export async function PATCH(
     return NextResponse.json({ error: "Entry not found" }, { status: 404 });
   }
 
+  const changes = diffEntry(existing as unknown as Record<string, unknown>, data);
+  const oldFiles = asAttachments(existing.attachments);
+  const newFiles = "attachments" in data ? (data.attachments as { url: string; name: string }[]) : oldFiles;
+  const added = newFiles.filter((f) => !oldFiles.some((o) => o.url === f.url));
+  const removed = oldFiles.filter((o) => !newFiles.some((f) => f.url === o.url));
+  if (added.length) changes.push({ field: "attachmentsAdded", from: null, to: added.map((f) => f.name) });
+  if (removed.length) changes.push({ field: "attachmentsRemoved", from: removed.map((f) => f.name), to: null });
+
   const row = await db.entry.update({ where: { id }, data });
 
-  // If the attachment was replaced or removed, clean up the old blob so it
-  // doesn't sit around unreferenced forever.
-  if ("fileUrl" in data && existing.fileUrl && existing.fileUrl !== data.fileUrl) {
-    await del(existing.fileUrl).catch(() => {});
-  }
+  // Files that were removed or replaced must not stay in the store, unreferenced.
+  for (const f of removed) await del(f.url).catch(() => {});
+
+  await logEvent(id, session?.email, changes.some((c) => c.field === "status") ? "status" : "updated", changes);
 
   return NextResponse.json(row);
 }
@@ -85,6 +101,10 @@ export async function DELETE(
   }
 
   await db.entry.delete({ where: { id } });
+  await db.entryEvent.deleteMany({ where: { entryId: id } }).catch(() => {});
+  for (const f of asAttachments(existing.attachments)) {
+    await del(f.url).catch(() => {});
+  }
   if (existing.fileUrl) {
     await del(existing.fileUrl).catch(() => {});
   }
