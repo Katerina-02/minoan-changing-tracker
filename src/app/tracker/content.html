@@ -1187,7 +1187,7 @@ function toggleHistory(id){
 function entryTools(e){
   return `<div class="entry-tools">
     <button data-action="history-toggle" data-id="${e.id}">🕘 ${state.history[e.id] !== undefined ? 'Απόκρυψη ιστορικού' : 'Ιστορικό'}</button>
-    <button data-action="print-entry" data-id="${e.id}">🖨 Πλήρες φύλλο / PDF</button>
+    <button data-action="print-entry" data-id="${e.id}">🖨 Εκτύπωση (χρήση γραφείου)</button>
   </div>${renderHistoryPanel(e)}`;
 }
 
