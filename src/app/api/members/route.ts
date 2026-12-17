@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
       phone1: clean(body.phone1),
       phone2: clean(body.phone2),
       email: clean(body.email),
-      source: "registration",
+      source: body.source === "manual" ? "manual" : "registration",
       createdByEmail: session?.email ?? null,
     },
   });

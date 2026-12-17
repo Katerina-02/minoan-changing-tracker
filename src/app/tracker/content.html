@@ -254,6 +254,19 @@
   .entry-completed-date{margin-top:5px; font-size:12px; color:var(--done);}
   .entry-deleted-note{margin-top:5px; font-size:12px; color:var(--danger);}
   .entry-contact-note{margin-top:8px; font-size:10.5px; color:var(--ink-soft); font-style:italic;}
+  .mode-tabs{display:flex; gap:6px; margin:4px 0 16px; flex-wrap:wrap;}
+  .mode-tabs button{border:1px solid var(--line); background:var(--card,#fff); color:var(--ink-soft); border-radius:999px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer;}
+  .mode-tabs button.active{background:var(--accent); border-color:var(--accent); color:#fff;}
+  .mode-tabs .mt-count{display:inline-block; margin-left:6px; background:#b3261e; color:#fff; border-radius:999px; padding:0 7px; font-size:11.5px;}
+  table.mrow-table{width:100%; border-collapse:collapse; font-size:13px;}
+  .mrow-table th{text-align:left; font-size:11.5px; color:var(--ink-soft); padding:6px 6px; border-bottom:2px solid var(--line); white-space:nowrap;}
+  .mrow-table td{padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:middle; word-break:break-word;}
+  .mrow-table input{width:100%; min-width:70px; padding:5px 6px; font:inherit; font-size:12.5px; border:1px solid var(--line); border-radius:6px;}
+  .mrow-actions{white-space:nowrap;}
+  .mrow-actions button{margin-right:4px;}
+  .dup-group{border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-bottom:14px; background:var(--card,#fff);}
+  .dup-group h4{margin:0 0 2px; font-size:14px;}
+  .dup-group .dg-why{font-size:12px; color:var(--ink-soft); margin-bottom:8px;}
   .sel-cb{width:16px; height:16px; margin:0 8px 0 0; vertical-align:-2px; cursor:pointer; accent-color:var(--accent);}
   #bulk-bar{position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:900; background:var(--ink,#1f2937); color:#fff; border-radius:14px; padding:10px 14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; box-shadow:0 8px 28px rgba(0,0,0,.28); max-width:calc(100vw - 24px); font-size:13px;}
   #bulk-bar .bb-count{font-weight:700; margin-right:4px;}
@@ -623,6 +636,9 @@ const state = {
   toast: null,
   searchQuery: '',
   contactsSearchQuery: '',
+  contactsMode: 'people',    // 'people' | 'rows' (raw member-database rows) | 'dups' (duplicate finder)
+  editingMemberId: null,     // member row being edited inline
+  addingMember: false,       // "new row" form open
   contactsProjectFilter: 'all',
   contactsTypeFilter: 'all',
   viewSort: 'priority',
@@ -2956,6 +2972,12 @@ function renderContacts(){
       </div>`;
   }
 
+  if(state.members === null){
+    return `<div class="contacts-wrap"><div class="kicker">Κατάλογος επικοινωνίας</div><h2>Στοιχεία επικοινωνίας μελών</h2><div class="empty-state">Η βάση μελών δεν φόρτωσε — δοκίμασε ξανά.</div></div>`;
+  }
+  if(state.contactsMode === 'rows') return renderMemberRows();
+  if(state.contactsMode === 'dups') return renderMemberDups();
+
   const allPeople = catalogueRows();
   const rows = filteredCatalogueRows();
   const shown = rows.slice(0, CONTACTS_PAGE_LIMIT);
@@ -3021,6 +3043,7 @@ function renderContacts(){
     <div class="contacts-wrap">
       <div class="kicker">Κατάλογος επικοινωνίας</div>
       <h2>Στοιχεία επικοινωνίας μελών</h2>
+      ${memberModeTabs()}
       <div class="contacts-toolbar">
         <div class="contacts-filters">
           <div class="field" style="margin-bottom:0;">
@@ -3050,6 +3073,226 @@ function renderContacts(){
       </div>
       ${tableHtml}
     </div>`;
+}
+
+/* ---------- member database: raw rows, editing, import, duplicates ---------- */
+
+function memberRowKey(m){
+  return [normStr(m.lastName), normStr(m.firstName), m.afm || '', m.supplyNumber || '', [...memberTokens(m)].sort().join(',')].join('|');
+}
+function memberNameKey(m){ return normStr(memberName(m)).split(' ').filter(Boolean).sort().join(' '); }
+function sameMemberPerson(a, b){
+  if(a.afm && b.afm) return a.afm === b.afm;
+  return memberNameKey(a) === memberNameKey(b); // one side has no ΑΦΜ → compare the names
+}
+
+// Finds suspicious groups of rows. Returns [{kind, title, why, rows}].
+function memberDupGroups(){
+  const M = state.members || [];
+  const groups = [];
+  // 1) identical rows
+  const byKey = new Map();
+  M.forEach(m => { const k = memberRowKey(m); (byKey.get(k) || byKey.set(k, []).get(k)).push(m); });
+  byKey.forEach(rows => { if(rows.length > 1) groups.push({kind:'exact', title: memberName(rows[0]) + (rows[0].supplyNumber ? ' · παροχή ' + rows[0].supplyNumber : ''), why: 'Πανομοιότυπες γραμμές — κράτα μία.', rows}); });
+  // 2) same supply, different person / ΑΦΜ
+  const bySupply = new Map();
+  M.forEach(m => { if(m.supplyNumber) (bySupply.get(m.supplyNumber) || bySupply.set(m.supplyNumber, []).get(m.supplyNumber)).push(m); });
+  bySupply.forEach((rows, supply) => {
+    let conflict = false;
+    for(let i = 0; i < rows.length && !conflict; i++) for(let j = i + 1; j < rows.length; j++) if(!sameMemberPerson(rows[i], rows[j])){ conflict = true; break; }
+    if(conflict) groups.push({kind:'supply', title: 'Παροχή ' + supply, why: 'Η ίδια παροχή εμφανίζεται με διαφορετικό άτομο ή ΑΦΜ.', rows});
+  });
+  // 3) same ΑΦΜ, different name spelling
+  const byAfm = new Map();
+  M.forEach(m => { if(m.afm) (byAfm.get(m.afm) || byAfm.set(m.afm, []).get(m.afm)).push(m); });
+  byAfm.forEach((rows, afm) => {
+    if(new Set(rows.map(memberNameKey)).size > 1) groups.push({kind:'afm', title: 'ΑΦΜ ' + afm, why: 'Το ίδιο ΑΦΜ εμφανίζεται με διαφορετικό όνομα (ίσως ορθογραφία).', rows});
+  });
+  return groups;
+}
+
+function memberModeTabs(){
+  const n = state.members ? memberDupGroups().length : 0;
+  const tab = (mode, label, extra='') => `<button class="${state.contactsMode === mode ? 'active' : ''}" data-action="contacts-mode" data-mode="${mode}">${label}${extra}</button>`;
+  return `<div class="mode-tabs">${tab('people', 'Άτομα')}${tab('rows', 'Βάση μελών (γραμμές)')}${tab('dups', 'Διπλότυπα', n ? `<span class="mt-count">${n}</span>` : '')}</div>`;
+}
+
+const MEMBER_FIELDS = [
+  ['lastName','Επώνυμο','lastname'], ['firstName','Όνομα','firstname'], ['afm','ΑΦΜ','afm'], ['supplyNumber','Παροχή','supply'],
+  ['projectLabel','Έργο','project'], ['phone1','Τηλ. 1','phone1'], ['phone2','Τηλ. 2','phone2'], ['email','Email','email'],
+];
+
+function memberEditCells(prefix, m){
+  return MEMBER_FIELDS.map(([key, label, id]) =>
+    `<td><input type="text" id="${prefix}-${id}" value="${esc(m ? (m[key] || '') : '')}" placeholder="${label}" ${key === 'projectLabel' ? 'list="member-project-list"' : ''}></td>`).join('');
+}
+
+function memberRowHtml(m, opts={}){
+  if(state.editingMemberId === m.id){
+    return `<tr>${memberEditCells('me', m)}<td>${esc(m.source || '')}</td>
+      <td class="mrow-actions"><button class="btn btn-sm btn-primary" data-action="member-save" data-id="${m.id}">Αποθήκευση</button><button class="btn btn-sm btn-quiet" data-action="member-edit-cancel">Άκυρο</button></td></tr>`;
+  }
+  const keepBtn = opts.keepOnly ? `<button class="btn btn-sm btn-partial" data-action="member-keep-only" data-id="${m.id}" data-group="${opts.groupIdx}">Κράτα μόνο αυτή</button>` : '';
+  return `<tr>${MEMBER_FIELDS.map(([key]) => `<td>${esc(m[key] || '') || '<span class="muted">—</span>'}</td>`).join('')}<td>${esc(m.source || '')}</td>
+    <td class="mrow-actions">${keepBtn}<button class="btn btn-sm btn-quiet" data-action="member-edit" data-id="${m.id}">✎</button><button class="btn btn-sm btn-danger" data-action="member-delete" data-id="${m.id}">🗑</button></td></tr>`;
+}
+
+function memberTableHead(){
+  return `<thead><tr>${MEMBER_FIELDS.map(([,label]) => `<th>${label}</th>`).join('')}<th>Πηγή</th><th></th></tr></thead>`;
+}
+
+function memberProjectDatalist(){
+  return `<datalist id="member-project-list">${REAL_PROJECTS.map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>`;
+}
+
+function renderMemberRows(){
+  const raw = state.contactsSearchQuery.trim();
+  const q = normStr(raw);
+  const all = state.members || [];
+  const rows = all.filter(m => !q || [m.lastName, m.firstName, m.afm, m.supplyNumber, m.projectLabel, m.phone1, m.phone2, m.email].some(v => v && normStr(v).includes(q)));
+  const shown = rows.slice(0, 300);
+  const addRow = state.addingMember ? `<tr>${memberEditCells('mn', null)}<td>χειροκίνητα</td>
+      <td class="mrow-actions"><button class="btn btn-sm btn-primary" data-action="member-add-save">Προσθήκη</button><button class="btn btn-sm btn-quiet" data-action="member-add-cancel">Άκυρο</button></td></tr>` : '';
+  return `
+    <div class="contacts-wrap">
+      <div class="kicker">Κατάλογος επικοινωνίας</div>
+      <h2>Βάση μελών</h2>
+      ${memberModeTabs()}
+      <div class="contacts-toolbar">
+        <div class="contacts-filters">
+          <div class="field" style="margin-bottom:0;">
+            <label for="in-contacts-search">Αναζήτηση</label>
+            <input type="text" id="in-contacts-search" placeholder="όνομα, ΑΦΜ, παροχή, τηλέφωνο, email" value="${esc(state.contactsSearchQuery)}" autocomplete="off">
+          </div>
+        </div>
+        <div class="contacts-count">
+          ${rows.length} από ${all.length} γραμμές
+          <button class="btn btn-sm btn-primary" data-action="member-add-open" style="margin-left:10px;">＋ Νέα γραμμή</button>
+          <button class="btn btn-sm btn-quiet" data-action="members-import-open">⬆ Εισαγωγή Excel</button>
+          <button class="btn btn-sm btn-quiet" data-action="members-export">⬇ Excel</button>
+          <input type="file" id="members-import-file" accept=".xlsx,.xls" style="display:none;">
+        </div>
+      </div>
+      <div class="field-hint" style="margin-bottom:10px;">Κάθε γραμμή είναι μία παροχή/επαφή. Η εισαγωγή Excel χρειάζεται στήλες: Επώνυμο, Όνομα, ΑΦΜ, Παροχή, Έργο, Τηλέφωνο 1, Τηλέφωνο 2, Email — προστίθενται μόνο όσες δεν υπάρχουν ήδη.</div>
+      <div class="contact-table-scroll"><table class="mrow-table">${memberTableHead()}<tbody>${addRow}${shown.map(m => memberRowHtml(m)).join('')}</tbody></table></div>
+      ${rows.length > shown.length ? `<div class="muted" style="margin-top:10px;">Εμφανίζονται οι πρώτες ${shown.length} — περιόρισε με αναζήτηση.</div>` : ''}
+      ${memberProjectDatalist()}
+    </div>`;
+}
+
+function renderMemberDups(){
+  const groups = memberDupGroups();
+  const kindLabel = {exact:'Πανομοιότυπες', supply:'Ίδια παροχή', afm:'Ίδιο ΑΦΜ'};
+  return `
+    <div class="contacts-wrap">
+      <div class="kicker">Κατάλογος επικοινωνίας</div>
+      <h2>Διπλότυπα στη βάση μελών</h2>
+      ${memberModeTabs()}
+      <div class="field-hint" style="margin-bottom:12px;">Εντοπίζονται: πανομοιότυπες γραμμές, ίδια παροχή με διαφορετικό άτομο/ΑΦΜ, και ίδιο ΑΦΜ με διαφορετικό όνομα. Επεξεργάσου ή διέγραψε γραμμές, ή πάτα «Κράτα μόνο αυτή» για να σβηστούν οι υπόλοιπες της ομάδας.</div>
+      ${groups.length ? groups.map((g, gi) => `
+        <div class="dup-group">
+          <h4>${kindLabel[g.kind]} · ${esc(g.title)}</h4>
+          <div class="dg-why">${esc(g.why)}</div>
+          <div class="contact-table-scroll"><table class="mrow-table">${memberTableHead()}<tbody>${g.rows.map(m => memberRowHtml(m, {keepOnly:true, groupIdx:gi})).join('')}</tbody></table></div>
+        </div>`).join('') : '<div class="empty-state">Δεν βρέθηκαν διπλότυπα. 👍</div>'}
+      ${memberProjectDatalist()}
+    </div>`;
+}
+
+function readMemberInputs(prefix){
+  const v = id => (document.getElementById(prefix + '-' + id)?.value || '').trim();
+  const row = {lastName: v('lastname'), firstName: v('firstname'), afm: v('afm'), supplyNumber: v('supply'), projectLabel: v('project'), phone1: v('phone1'), phone2: v('phone2'), email: v('email')};
+  if(!row.lastName){ flashToast('Συμπλήρωσε επώνυμο.'); return null; }
+  if(row.afm && !/^\d{9}$/.test(row.afm)){ flashToast('Το ΑΦΜ πρέπει να έχει ακριβώς 9 ψηφία.'); return null; }
+  if(row.supplyNumber && !/^\d{1,11}$/.test(row.supplyNumber)){ flashToast('Ο αριθμός παροχής πρέπει να έχει έως 11 ψηφία.'); return null; }
+  return row;
+}
+
+async function saveMemberEdit(id){
+  const row = readMemberInputs('me');
+  if(!row) return;
+  try{
+    const res = await fetch('/api/members/' + encodeURIComponent(id), {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(row)});
+    if(!res.ok) throw new Error('save failed');
+    const saved = await res.json();
+    const i = state.members.findIndex(m => m.id === id);
+    if(i >= 0) state.members[i] = saved;
+    state.editingMemberId = null;
+    render();
+    showToast('Αποθηκεύτηκε.');
+  }catch(err){ showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); }
+}
+
+async function addMemberManual(){
+  const row = readMemberInputs('mn');
+  if(!row) return;
+  const dup = state.members.find(m => memberRowKey(m) === memberRowKey({...row}));
+  if(dup && !window.confirm('Υπάρχει ήδη πανομοιότυπη γραμμή. Θέλεις να προστεθεί και δεύτερη;')) return;
+  try{
+    const res = await fetch('/api/members', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({...row, id: 'man' + uid(), source: 'manual'})});
+    if(!res.ok) throw new Error('save failed');
+    state.members.push(await res.json());
+    state.addingMember = false;
+    render();
+    showToast('Προστέθηκε νέα γραμμή.');
+  }catch(err){ showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); }
+}
+
+async function deleteMemberRows(ids){
+  const results = await Promise.all(ids.map(id =>
+    fetch('/api/members/' + encodeURIComponent(id), {method:'DELETE'}).then(r => r.ok).catch(() => false)));
+  const okIds = ids.filter((id, i) => results[i]);
+  state.members = state.members.filter(m => !okIds.includes(m.id));
+  if(okIds.length !== ids.length) showToast('Κάποιες γραμμές δεν διαγράφηκαν — δοκίμασε ξανά.');
+  render();
+  return okIds.length;
+}
+
+async function importMembersFile(file){
+  if(typeof XLSX === 'undefined'){ showToast('Η βιβλιοθήκη Excel δεν φόρτωσε ακόμη — δοκίμασε ξανά σε λίγο.'); return; }
+  let data;
+  try{
+    const wb = XLSX.read(await file.arrayBuffer(), {type:'array'});
+    data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {defval:''});
+  }catch(err){ showToast('Δεν ήταν δυνατή η ανάγνωση του αρχείου.'); return; }
+  const alias = {
+    lastName:['επωνυμο','επιθετο'], firstName:['ονομα'], afm:['αφμ'], supplyNumber:['παροχη','αριθμος παροχης','αρ παροχης','αριθμοσ παροχησ'],
+    projectLabel:['εργο'], phone1:['τηλεφωνο 1','τηλεφωνο','τηλ','τηλ 1','τηλ1','κινητο'], phone2:['τηλεφωνο 2','τηλ 2','τηλ2'], email:['email','e-mail','ηλεκτρονικο ταχυδρομειο'],
+  };
+  const pick = (row, key) => {
+    for(const h of Object.keys(row)){
+      const n = normStr(h).toLowerCase().replace(/[.:]/g,'').trim();
+      if(alias[key].some(a => normStr(a).toLowerCase() === n)) return String(row[h] ?? '').trim();
+    }
+    return '';
+  };
+  const known = new Set(state.members.map(memberRowKey));
+  const fresh = [];
+  let skipped = 0, invalid = 0;
+  data.forEach(r => {
+    const row = {lastName: pick(r,'lastName'), firstName: pick(r,'firstName'), afm: pick(r,'afm').replace(/\D/g,''), supplyNumber: pick(r,'supplyNumber').replace(/\D/g,'').slice(0,11),
+      projectLabel: pick(r,'projectLabel'), phone1: pick(r,'phone1'), phone2: pick(r,'phone2'), email: pick(r,'email')};
+    if(!row.lastName || (row.afm && row.afm.length !== 9)){ invalid++; return; }
+    const k = memberRowKey(row);
+    if(known.has(k)){ skipped++; return; }
+    known.add(k);
+    fresh.push(row);
+  });
+  if(!fresh.length){ showToast(`Δεν προστέθηκε τίποτα (${skipped} υπήρχαν ήδη, ${invalid} μη έγκυρες γραμμές).`); return; }
+  if(!window.confirm(`Θα προστεθούν ${fresh.length} νέες γραμμές στη βάση μελών.\n\nΠαραλείφθηκαν: ${skipped} που υπάρχουν ήδη, ${invalid} μη έγκυρες (χωρίς επώνυμο ή με λάθος ΑΦΜ).\n\nΣυνέχεια;`)) return;
+  try{
+    const res = await fetch('/api/members/bulk', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rows: fresh})});
+    if(!res.ok) throw new Error('import failed');
+    const created = await res.json();
+    state.members.push(...created);
+    render();
+    showToast(`Προστέθηκαν ${created.length} γραμμές.`);
+  }catch(err){ showToast('Η εισαγωγή απέτυχε — δοκίμασε ξανά.'); }
+}
+
+function exportMembersXlsx(){
+  const rows = (state.members || []).map(m => ({'Επώνυμο': m.lastName, 'Όνομα': m.firstName, 'ΑΦΜ': m.afm || '', 'Παροχή': m.supplyNumber || '', 'Έργο': m.projectLabel || '', 'Τηλέφωνο 1': m.phone1 || '', 'Τηλέφωνο 2': m.phone2 || '', 'Email': m.email || ''}));
+  downloadXlsx('Βάση μελών.xlsx', 'Βάση μελών', rows);
 }
 
 function renderAccount(){
@@ -3651,6 +3894,27 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='contacts-mode'){ state.contactsMode = btn.dataset.mode; state.editingMemberId = null; state.addingMember = false; render(); return; }
+    if(action==='member-edit'){ state.editingMemberId = id; state.addingMember = false; render(); return; }
+    if(action==='member-edit-cancel'){ state.editingMemberId = null; render(); return; }
+    if(action==='member-save'){ saveMemberEdit(id); return; }
+    if(action==='member-add-open'){ state.addingMember = true; state.editingMemberId = null; render(); document.getElementById('mn-lastname')?.focus(); return; }
+    if(action==='member-add-cancel'){ state.addingMember = false; render(); return; }
+    if(action==='member-add-save'){ addMemberManual(); return; }
+    if(action==='member-delete'){
+      const m = (state.members || []).find(x => x.id === id);
+      if(m && window.confirm(`Διαγραφή της γραμμής «${memberName(m)}${m.supplyNumber ? ' · παροχή ' + m.supplyNumber : ''}» από τη βάση μελών;`)) deleteMemberRows([id]);
+      return;
+    }
+    if(action==='member-keep-only'){
+      const g = memberDupGroups()[Number(btn.dataset.group)];
+      if(!g) return;
+      const others = g.rows.filter(r => r.id !== id).map(r => r.id);
+      if(others.length && window.confirm(`Θα διαγραφούν οι άλλες ${others.length} γραμμές της ομάδας και θα μείνει μόνο η επιλεγμένη. Συνέχεια;`)) deleteMemberRows(others);
+      return;
+    }
+    if(action==='members-import-open'){ document.getElementById('members-import-file')?.click(); return; }
+    if(action==='members-export'){ exportMembersXlsx(); return; }
     if(action==='bulk-select-visible'){ bulkSelectVisible(); return; }
     if(action==='bulk-clear'){ bulkClear(); return; }
     if(action==='bulk-complete'){ bulkComplete(); return; }
@@ -4159,6 +4423,10 @@ document.addEventListener('change', (ev)=>{
       saveMembershipChecklist(state.membershipCompleteId);
     }
   }
+  if(ev.target.id === 'members-import-file'){
+    const mf = ev.target.files && ev.target.files[0];
+    if(mf){ importMembersFile(mf); ev.target.value = ''; }
+  }
   if(ev.target.id === 'import-file'){
     const file = ev.target.files && ev.target.files[0];
     if(file){
@@ -4401,7 +4669,7 @@ function refreshAllData(){
 setInterval(()=>{
   if(document.hidden) return;
   if(state.page === 'home') return;
-  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId) return;
+  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId || state.editingMemberId || state.addingMember) return;
   refreshAllData();
 }, 10000);
 // coming back to the tab: catch up immediately instead of waiting for the next tick
