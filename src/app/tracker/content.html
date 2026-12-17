@@ -286,6 +286,11 @@
   #bulk-bar button.bb-danger{background:#b3261e;}
   #bulk-bar input[type=text]{border:none; border-radius:8px; padding:6px 10px; font:inherit; min-width:220px; color:#111;}
   @media print{ #bulk-bar{display:none !important;} }
+  .entry-expand{display:inline-flex; align-items:center; gap:6px; margin-top:10px; padding:2px 0; background:none; border:none; font:inherit; font-size:12.5px; color:var(--ink-soft); cursor:pointer;}
+  .entry-expand:hover{color:var(--accent);}
+  .entry-expand .arrow{display:inline-block; transition:transform .15s;}
+  .entry-expand.open .arrow{transform:rotate(180deg);}
+  .entry-more{margin-top:6px; padding-top:4px; border-top:1px dashed var(--line);}
   .chat{margin-top:10px; display:flex; flex-direction:column; gap:6px; max-width:560px;}
   .chat-msg{max-width:82%; padding:7px 11px; border-radius:16px; font-size:13px; line-height:1.4; background:var(--surface,#f1f3f5); border:1px solid var(--line); align-self:flex-start; white-space:pre-wrap; word-break:break-word;}
   .chat-msg.mine{align-self:flex-end; background:var(--accent); border-color:var(--accent); color:#fff;}
@@ -622,6 +627,7 @@ const TAB_COLORWAYS = {
 })();
 
 const state = {
+  expanded: {},              // entry id → true when its card is opened up (comments, files, history, print)
   comments: {},              // entry id → [{id, at, byEmail, text}] (chat-style comments)
   commentingId: null,        // entry whose comment box is open
   commentDraft: '',
@@ -1214,6 +1220,18 @@ function toggleHistory(id){
   state.history[id] = 'loading';
   render();
   loadHistory(id);
+}
+
+// The card shows only the essentials; comments, files, history and print live behind a small arrow.
+function isExpanded(e){
+  return !!state.expanded[e.id] || state.commentingId === e.id;
+}
+function expandToggle(e){
+  const open = isExpanded(e);
+  const nComments = (state.comments[e.id] || []).length;
+  const nFiles = filesOf(e).length;
+  const hint = open ? '' : [nComments ? `💬 ${nComments}` : '', nFiles ? `📎 ${nFiles}` : ''].filter(Boolean).join('  ');
+  return `<div><button class="entry-expand ${open ? 'open' : ''}" data-action="entry-expand" data-id="${e.id}" title="${open ? 'Σύμπτυξη' : 'Εμφάνιση σχολίων, αρχείων, ιστορικού και εκτύπωσης'}"><span class="arrow">▾</span>${open ? 'Λιγότερα' : 'Περισσότερα'}${hint ? ' · ' + hint : ''}</button></div>`;
 }
 
 function entryTools(e){
@@ -2698,12 +2716,11 @@ function renderEntry(e, projectId, priority, opts={}){
         <div class="entry-name">${e.status !== 'deleted' ? `<input type="checkbox" class="sel-cb" data-id="${e.id}" title="Επιλογή για μαζική ενέργεια" ${state.selected[e.id] ? 'checked' : ''}>` : ''}${renderName(e)}${e.status==='partial' ? '<span class="badge-partial">Μερική</span>' : ''}${staleBadge}${vulnerableBadge}${districtHeatingBadge}${arviBadge}${projectBadge}</div>
         <div class="entry-meta">${[e.supplyNumber ? `Παροχή ${esc(e.supplyNumber)}` : '', e.afm ? `ΑΦΜ ${esc(e.afm)}` : '', (e.type !== 'membership' && changeTypesLabel(e)) ? `Είδος: ${esc(changeTypesLabel(e))}` : '', (e.type === 'membership' && supplyTypeLabel(e)) ? `Είδος παροχής: ${esc(supplyTypeLabel(e))}` : '', e.contactInfo ? esc(e.contactInfo) : '', e.createdByEmail ? `καταχωρήθηκε από ${esc(creatorLabel(e.createdByEmail))}` : ''].filter(Boolean).join(' · ')}</div>
         <div class="entry-desc">${esc(e.description)}</div>
-        ${renderComments(e)}
-        ${renderAttachmentLink(e)}
         ${extra}
         ${editBox}
         ${membershipCompleteBox}
-        ${entryTools(e)}
+        ${isExpanded(e) ? `<div class="entry-more">${renderComments(e)}${renderAttachmentLink(e)}${entryTools(e)}</div>` : ''}
+        ${expandToggle(e)}
       </div>
       <div class="entry-actions">${renderEntryActions(e, projectId)}</div>
     </div>`;
@@ -4261,7 +4278,14 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
-    if(action==='comment-open'){ state.commentingId = id; state.commentDraft = ''; render(); document.getElementById('comment-input')?.focus(); return; }
+    if(action==='entry-expand'){
+      const wasOpen = !!state.expanded[id] || state.commentingId === id;
+      if(wasOpen){ delete state.expanded[id]; if(state.commentingId === id){ state.commentingId = null; state.commentDraft = ''; } }
+      else state.expanded[id] = true;
+      render();
+      return;
+    }
+    if(action==='comment-open'){ state.commentingId = id; state.expanded[id] = true; state.commentDraft = ''; render(); document.getElementById('comment-input')?.focus(); return; }
     if(action==='comment-cancel'){ state.commentingId = null; state.commentDraft = ''; render(); return; }
     if(action==='comment-send'){ sendComment(id); return; }
     if(action==='comment-delete'){ deleteComment(id, btn.dataset.cid); return; }
