@@ -1756,7 +1756,7 @@ function renderComments(e){
     const mine = me && (c.byEmail || '').toLowerCase() === me;
     return `<div class="chat-msg ${mine ? 'mine' : ''}">${esc(c.text)}<div class="chat-meta">${esc(c.byEmail ? creatorLabel(c.byEmail) : '')} · ${esc(formatDateTime(c.at))}<button data-action="comment-delete" data-id="${e.id}" data-cid="${c.id}" title="Διαγραφή σχολίου">✕</button></div></div>`;
   }).join('');
-  const composer = composing ? `<div class="chat-compose"><textarea id="comment-input" placeholder="Γράψε σχόλιο… (π.χ. πήρε τηλέφωνο και θα περάσει αύριο για υπογραφή)">${esc(state.commentDraft)}</textarea>
+  const composer = composing ? `<div class="chat-compose"><textarea id="comment-input" placeholder="Γράψτε ένα σχόλιο για το αίτημα…">${esc(state.commentDraft)}</textarea>
       <div style="display:flex; flex-direction:column; gap:6px;"><button class="btn btn-sm btn-primary" data-action="comment-send" data-id="${e.id}">Αποστολή</button><button class="btn btn-sm btn-quiet" data-action="comment-cancel">Άκυρο</button></div></div>` : '';
   return `<div class="chat">${bubbles}</div>${composer}`;
 }
