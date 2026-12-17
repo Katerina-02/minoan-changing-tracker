@@ -286,6 +286,13 @@
   #bulk-bar button.bb-danger{background:#b3261e;}
   #bulk-bar input[type=text]{border:none; border-radius:8px; padding:6px 10px; font:inherit; min-width:220px; color:#111;}
   @media print{ #bulk-bar{display:none !important;} }
+  .chat{margin-top:10px; display:flex; flex-direction:column; gap:6px; max-width:560px;}
+  .chat-msg{max-width:82%; padding:7px 11px; border-radius:16px; font-size:13px; line-height:1.4; background:var(--surface,#f1f3f5); border:1px solid var(--line); align-self:flex-start; white-space:pre-wrap; word-break:break-word;}
+  .chat-msg.mine{align-self:flex-end; background:var(--accent); border-color:var(--accent); color:#fff;}
+  .chat-meta{font-size:11px; opacity:.75; margin-top:2px; white-space:normal;}
+  .chat-meta button{background:none; border:none; padding:0 0 0 8px; font:inherit; color:inherit; cursor:pointer; text-decoration:underline;}
+  .chat-compose{margin-top:8px; display:flex; gap:8px; align-items:flex-end; max-width:560px;}
+  .chat-compose textarea{flex:1; min-height:56px; padding:8px 10px; border:1px solid var(--line); border-radius:12px; font:inherit; font-size:13px; resize:vertical;}
   .entry-tools{margin-top:8px; display:flex; gap:14px; flex-wrap:wrap; font-size:12px;}
   .entry-tools button{background:none; border:none; padding:0; color:var(--ink-soft); cursor:pointer; font:inherit; text-decoration:underline; text-decoration-style:dotted;}
   .entry-tools button:hover{color:var(--accent);}
@@ -615,6 +622,9 @@ const TAB_COLORWAYS = {
 })();
 
 const state = {
+  comments: {},              // entry id → [{id, at, byEmail, text}] (chat-style comments)
+  commentingId: null,        // entry whose comment box is open
+  commentDraft: '',
   history: {},               // entry id → events (loaded on demand); a key's presence = panel open
   selected: {},              // "bucketId|entryId" → true — multi-select (bulk actions)
   page: 'home',              // 'home' | 'view' | 'membershipView' | 'search' | 'contacts' | 'stats' | 'account'
@@ -1027,6 +1037,10 @@ function renderBulkBar(){
 
 function bulkSelectVisible(){
   document.querySelectorAll('.sel-cb').forEach(cb => { state.selected[cb.dataset.id] = true; cb.checked = true; });
+  if(state.commentingId){
+    const cta = document.getElementById('comment-input');
+    if(cta && document.activeElement !== cta && state.commentDraft){ /* keep draft text visible */ }
+  }
   renderBulkBar();
 }
 
@@ -1135,7 +1149,24 @@ function describeChange(c){
     return `${label}: τροποποιήθηκε`;
   }
   if(c.field === 'attachmentsAdded' || c.field === 'attachmentsRemoved') return `${label}: ${historyValue(c.field, c.from ?? c.to)}`;
-  if(c.field === 'description') return `${label}: «${c.from || ''}» → «${c.to || ''}»`;
+  if(c.field === 'description'){
+    // show only the part that actually changed, not the whole text again
+    const a = String(c.from || ''), b = String(c.to || '');
+    let p = 0; while(p < a.length && p < b.length && a[p] === b[p]) p++;
+    let q = 0; while(q < a.length - p && q < b.length - p && a[a.length-1-q] === b[b.length-1-q]) q++;
+    const removed = a.slice(p, a.length - q).trim(), added = b.slice(p, b.length - q).trim();
+    if(!removed && added) return `${label}: προστέθηκε «${added}»`;
+    if(removed && !added) return `${label}: αφαιρέθηκε «${removed}»`;
+    if(!removed && !added) return null;
+    return `${label}: «${removed}» → «${added}»`;
+  }
+  if(c.field === 'changeTypes'){
+    const from = Array.isArray(c.from) ? c.from : [], to = Array.isArray(c.to) ? c.to : [];
+    const name = id => (CHANGE_TYPES.find(t => t.id === id) || {label:id}).label;
+    const added = to.filter(x => !from.includes(x)).map(name), removed = from.filter(x => !to.includes(x)).map(name);
+    if(!added.length && !removed.length) return null; // only the order differed
+    return [added.length ? `προστέθηκε ${added.join(', ')}` : '', removed.length ? `αφαιρέθηκε ${removed.join(', ')}` : ''].filter(Boolean).map(t => `${label}: ${t}`).join(' · ');
+  }
   return `${label}: ${historyValue(c.field, c.from)} → ${historyValue(c.field, c.to)}`;
 }
 
@@ -1150,7 +1181,8 @@ function historyRows(e){
   const evs = Array.isArray(state.history[e.id]) ? state.history[e.id] : [];
   evs.forEach(ev => {
     const changes = Array.isArray(ev.changes) ? ev.changes : [];
-    rows.push({when: ev.at, who: ev.byEmail, lines: changes.map(describeChange)});
+    const lines = changes.map(describeChange).filter(Boolean);
+    if(lines.length) rows.push({when: ev.at, who: ev.byEmail, lines});
   });
   return rows;
 }
@@ -1256,6 +1288,7 @@ async function printEntrySheet(id){
   <table>${details}</table>
   <h2>Περιγραφή</h2><div class="desc">${esc(e.description || '—')}</div>
   ${notes.length ? `<h2>Σχόλια μερικής εκτέλεσης</h2>${notes.map(n => `<div class="h"><span class="w">${esc(toDisplayDate(n.date))}:</span> ${esc(n.text)}</div>`).join('')}` : ''}
+  ${(state.comments[e.id] || []).length ? `<h2>Σχόλια</h2>${state.comments[e.id].map(c => `<div class="h"><span class="w">${esc(formatDateTime(c.at))}${c.byEmail ? ' · ' + esc(creatorLabel(c.byEmail)) : ''}:</span> ${esc(c.text)}</div>`).join('')}` : ''}
   <h2>Ιστορικό</h2>
   ${hist.map(r => `<div class="h"><span class="w">${esc(formatDateTime(r.when))}${r.who ? ' · ' + esc(creatorLabel(r.who)) : ''}</span>${r.lines.map(l => `<div style="margin-left:12px;">${esc(l)}</div>`).join('')}</div>`).join('')}
   <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 400); };<\/script>
@@ -1305,8 +1338,6 @@ function printEntryRows(title, rows){
       <div class="p-body">
         <div class="p-name">${esc(fullName(e))}${projLabel ? ` — ${esc(projLabel)}` : ''}</div>
         <div class="p-meta">${details}</div>
-        ${e.description ? `<div class="p-desc">${esc(e.description)}</div>` : ''}
-        ${notesHtml}
       </div>
     </div>`;
   }).join('');
@@ -1654,6 +1685,59 @@ async function refreshEntries(projectId){
     state.entries[projectId] = next;
     if(changed) render(); // unchanged data: don't redraw (keeps typing/scroll untouched)
   }catch(err){ /* transient network hiccup — try again next tick */ }
+}
+
+async function loadComments(){
+  try{
+    const res = await fetch('/api/comments', {cache: 'no-store'});
+    if(!res.ok) throw new Error('load failed');
+    const rows = await res.json();
+    const map = {};
+    rows.forEach(r => (map[r.entryId] || (map[r.entryId] = [])).push(r));
+    const changed = JSON.stringify(map) !== JSON.stringify(state.comments);
+    state.comments = map;
+    if(changed && state.page !== 'home' && !state.commentingId) render();
+  }catch(err){ /* keep what we have */ }
+}
+
+async function sendComment(entryId){
+  const ta = document.getElementById('comment-input');
+  const text = ((ta && ta.value) || state.commentDraft || '').trim();
+  if(!text){ flashToast('Γράψε πρώτα το σχόλιο.'); return; }
+  try{
+    const res = await fetch('/api/entries/' + encodeURIComponent(entryId) + '/comments', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text})});
+    if(!res.ok) throw new Error('save failed');
+    const row = await res.json();
+    (state.comments[entryId] || (state.comments[entryId] = [])).push(row);
+    state.commentingId = null;
+    state.commentDraft = '';
+    render();
+  }catch(err){ flashToast('Το σχόλιο δεν αποθηκεύτηκε — δοκίμασε ξανά.'); }
+}
+
+async function deleteComment(entryId, commentId){
+  if(!window.confirm('Διαγραφή αυτού του σχολίου;')) return;
+  try{
+    const res = await fetch('/api/entries/' + encodeURIComponent(entryId) + '/comments/' + encodeURIComponent(commentId), {method:'DELETE'});
+    if(!res.ok) throw new Error('delete failed');
+    state.comments[entryId] = (state.comments[entryId] || []).filter(c => c.id !== commentId);
+    render();
+  }catch(err){ showToast('Η διαγραφή απέτυχε — δοκίμασε ξανά.'); }
+}
+
+// Chat-style comments under a request, with the composer when its box is open.
+function renderComments(e){
+  const list = state.comments[e.id] || [];
+  const composing = state.commentingId === e.id;
+  if(!list.length && !composing) return '';
+  const me = (CURRENT_USER.email || '').toLowerCase();
+  const bubbles = list.map(c => {
+    const mine = me && (c.byEmail || '').toLowerCase() === me;
+    return `<div class="chat-msg ${mine ? 'mine' : ''}">${esc(c.text)}<div class="chat-meta">${esc(c.byEmail ? creatorLabel(c.byEmail) : '')} · ${esc(formatDateTime(c.at))}<button data-action="comment-delete" data-id="${e.id}" data-cid="${c.id}" title="Διαγραφή σχολίου">✕</button></div></div>`;
+  }).join('');
+  const composer = composing ? `<div class="chat-compose"><textarea id="comment-input" placeholder="Γράψε σχόλιο… (π.χ. πήρε τηλέφωνο και θα περάσει αύριο για υπογραφή)">${esc(state.commentDraft)}</textarea>
+      <div style="display:flex; flex-direction:column; gap:6px;"><button class="btn btn-sm btn-primary" data-action="comment-send" data-id="${e.id}">Αποστολή</button><button class="btn btn-sm btn-quiet" data-action="comment-cancel">Άκυρο</button></div></div>` : '';
+  return `<div class="chat">${bubbles}</div>${composer}`;
 }
 
 async function loadUsers(){
@@ -2299,7 +2383,8 @@ function renderEntryActions(e, projectId){
         </div>
       </div>`;
   }
-  const editButton = `<button class="btn btn-sm btn-quiet" data-action="edit-open" data-id="${e.id}" data-project="${projectId}">✎ Επεξεργασία</button>`;
+  const commentButton = `<button class="btn btn-sm btn-quiet" data-action="comment-open" data-id="${e.id}">💬 Προσθήκη σχολίου</button>`;
+  const editButton = commentButton + `<button class="btn btn-sm btn-quiet" data-action="edit-open" data-id="${e.id}" data-project="${projectId}">✎ Επεξεργασία</button>`;
   const receiptButton = `<button class="btn btn-sm btn-quiet" data-action="download-receipt" data-id="${e.id}" data-project="${projectId}">⬇ Εκτύπωση</button>`;
   if(e.status === 'deleted'){
     return `
@@ -2601,6 +2686,7 @@ function renderEntry(e, projectId, priority, opts={}){
         <div class="entry-name">${e.status !== 'deleted' ? `<input type="checkbox" class="sel-cb" data-id="${e.id}" title="Επιλογή για μαζική ενέργεια" ${state.selected[e.id] ? 'checked' : ''}>` : ''}${renderName(e)}${e.status==='partial' ? '<span class="badge-partial">Μερική</span>' : ''}${staleBadge}${vulnerableBadge}${districtHeatingBadge}${arviBadge}${projectBadge}</div>
         <div class="entry-meta">${[e.supplyNumber ? `Παροχή ${esc(e.supplyNumber)}` : '', e.afm ? `ΑΦΜ ${esc(e.afm)}` : '', (e.type !== 'membership' && changeTypesLabel(e)) ? `Είδος: ${esc(changeTypesLabel(e))}` : '', (e.type === 'membership' && supplyTypeLabel(e)) ? `Είδος παροχής: ${esc(supplyTypeLabel(e))}` : '', e.contactInfo ? esc(e.contactInfo) : '', e.createdByEmail ? `καταχωρήθηκε από ${esc(creatorLabel(e.createdByEmail))}` : ''].filter(Boolean).join(' · ')}</div>
         <div class="entry-desc">${esc(e.description)}</div>
+        ${renderComments(e)}
         ${renderAttachmentLink(e)}
         ${extra}
         ${editBox}
@@ -3817,7 +3903,7 @@ function membershipEntryMatchesFilters(e){
 // otherwise the whole innerHTML rebuild would collapse it shut and hide
 // whatever the user is in the middle of.
 function hasActiveModalIn(list){
-  const activeIds = [state.deletingId, state.permanentDeleteId, state.editingEntryId, state.editingPartialId, state.membershipCompleteId].filter(Boolean);
+  const activeIds = [state.deletingId, state.permanentDeleteId, state.editingEntryId, state.editingPartialId, state.membershipCompleteId, state.commentingId].filter(Boolean);
   if(!activeIds.length) return false;
   return list.some(item => activeIds.includes((item.e || item).id));
 }
@@ -4163,6 +4249,10 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='comment-open'){ state.commentingId = id; state.commentDraft = ''; render(); document.getElementById('comment-input')?.focus(); return; }
+    if(action==='comment-cancel'){ state.commentingId = null; state.commentDraft = ''; render(); return; }
+    if(action==='comment-send'){ sendComment(id); return; }
+    if(action==='comment-delete'){ deleteComment(id, btn.dataset.cid); return; }
     if(action==='toggle-ready'){
       const found = findEntryAnywhere(id);
       if(found){ found.e.isReady = !found.e.isReady; render(); patchEntry(id, {isReady: found.e.isReady}).then(ok => { if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); }); }
@@ -4598,6 +4688,7 @@ document.addEventListener('input', (ev)=>{
     const el = document.getElementById('in-search');
     if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
   }
+  if(ev.target.id === 'comment-input'){ state.commentDraft = ev.target.value; }
   if(ev.target.id === 'in-contacts-search'){
     state.contactsSearchQuery = ev.target.value;
     render();
@@ -4947,6 +5038,7 @@ loadEntries(MEMBERSHIP_BUCKET);
 loadContacts();
 // Member database (imported list) — autofill options and "new information" checks.
 loadMembers();
+loadComments();
 // Preload the user list, so "Καταχώρηση από" can resolve names right away.
 loadUsers();
 
@@ -4961,11 +5053,12 @@ function refreshAllData(){
   });
   if(state.contacts !== undefined) refreshContacts();
   loadMembers();
+  loadComments();
 }
 setInterval(()=>{
   if(document.hidden) return;
   if(state.page === 'home') return;
-  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId || state.editingMemberId || state.addingMember) return;
+  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId || state.editingMemberId || state.addingMember || state.commentingId) return;
   refreshAllData();
 }, 10000);
 // coming back to the tab: catch up immediately instead of waiting for the next tick

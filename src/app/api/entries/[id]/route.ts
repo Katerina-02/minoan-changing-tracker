@@ -103,6 +103,7 @@ export async function DELETE(
 
   await db.entry.delete({ where: { id } });
   await db.entryEvent.deleteMany({ where: { entryId: id } }).catch(() => {});
+  await db.entryComment.deleteMany({ where: { entryId: id } }).catch(() => {});
   for (const f of asAttachments(existing.attachments)) {
     await del(f.url).catch(() => {});
   }

@@ -40,8 +40,10 @@ export function diffEntry(existing: Record<string, unknown>, data: Record<string
   const out: FieldChange[] = [];
   for (const field of TRACKED_FIELDS) {
     if (!(field in data)) continue;
-    const from = norm(existing[field]);
-    const to = norm(data[field]);
+    // The order of the chosen change types is irrelevant — only added/removed ones are a change.
+    const sortIfTypes = (v: unknown) => (field === "changeTypes" && Array.isArray(v) ? [...v].sort() : v);
+    const from = sortIfTypes(norm(existing[field]));
+    const to = sortIfTypes(norm(data[field]));
     if (JSON.stringify(from) === JSON.stringify(to)) continue;
     out.push({ field, from, to });
   }

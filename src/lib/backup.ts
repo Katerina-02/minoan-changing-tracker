@@ -16,10 +16,11 @@ const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
 export type BackupFile = { filename: string; content: string; rows: number };
 
 export async function buildBackup(): Promise<BackupFile[]> {
-  const [entries, members, contacts] = await Promise.all([
+  const [entries, members, contacts, comments] = await Promise.all([
     db.entry.findMany({ orderBy: { date: "asc" } }),
     db.member.findMany({ orderBy: { lastName: "asc" } }),
     db.contact.findMany({ orderBy: { lastName: "asc" } }),
+    db.entryComment.findMany({ orderBy: { at: "asc" } }),
   ]);
 
   const entryRows = entries.map((e) => ({
@@ -72,9 +73,17 @@ export async function buildBackup(): Promise<BackupFile[]> {
     "Έργα": c.projectIds.join(", "),
   }));
 
+  const commentRows = comments.map((c) => ({
+    "Κωδικός αιτήματος": c.entryId,
+    "Ημερομηνία": c.at.toISOString(),
+    "Από": c.byEmail ?? "",
+    "Σχόλιο": c.text,
+  }));
+
   return [
     { filename: "aitimata.csv", content: toCsv(entryRows), rows: entryRows.length },
     { filename: "vasi-melon.csv", content: toCsv(memberRows), rows: memberRows.length },
     { filename: "katalogos-epikoinonias.csv", content: toCsv(contactRows), rows: contactRows.length },
+    { filename: "sxolia.csv", content: toCsv(commentRows), rows: commentRows.length },
   ];
 }

@@ -100,3 +100,15 @@ model EntryEvent {
   @@index([entryId])
   @@index([at])
 }
+
+// Internal comments on a request, shown like a chat under it (separate from the
+// registration description). Printed only on the "office use" sheet.
+model EntryComment {
+  id      String   @id @default(cuid())
+  entryId String
+  at      DateTime @default(now())
+  byEmail String?
+  text    String
+
+  @@index([entryId])
+}
