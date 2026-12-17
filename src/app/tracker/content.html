@@ -1687,27 +1687,6 @@ async function refreshEntries(projectId){
   }catch(err){ /* transient network hiccup — try again next tick */ }
 }
 
-// Copies a request for other supply numbers (one new request per supply) — for when several
-// supplies were registered together. The copy keeps person, project, type, description and
-// priority, but no attachments or comments.
-async function cloneEntryForSupplies(id){
-  const found = findEntryAnywhere(id);
-  if(!found || found.e.type === 'membership') return;
-  const e = found.e;
-  const input = window.prompt(`Γράψε τον/τους αριθμούς παροχής για τους οποίους θα φτιαχτεί ίδιο αίτημα (πολλούς χώρισέ τους με κενό ή κόμμα).\n\nΑίτημα: ${fullName(e)} — παροχή ${e.supplyNumber || '—'}`);
-  if(input === null) return;
-  const supplies = [...new Set(input.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean))];
-  const bad = supplies.filter(x => !/^\d{1,11}$/.test(x));
-  if(!supplies.length || bad.length){ showToast('Γράψε έγκυρους αριθμούς παροχής (έως 11 ψηφία).'); return; }
-  const {last, first} = nameParts(e);
-  let ok = 0;
-  for(const sp of supplies){
-    const saved = await addEntry(found.bucket, 'change', e.date, last, first, e.afm || '', sp, e.contactInfo || '', e.contactPersonName || '', e.description || '', [], false, false, e.changeTypes || [], e.changeTypeOther || '', '', false, !!e.isUrgent, false);
-    if(saved) ok++;
-  }
-  showToast(ok === supplies.length ? `Φτιάχτηκαν ${ok} νέα αιτήματα.` : `Αποθηκεύτηκαν ${ok} από ${supplies.length} — δοκίμασε ξανά για τα υπόλοιπα.`);
-}
-
 async function loadComments(){
   try{
     const res = await fetch('/api/comments', {cache: 'no-store'});
@@ -2410,8 +2389,7 @@ function renderEntryActions(e, projectId){
       </div>`;
   }
   const commentButton = `<button class="btn btn-sm btn-quiet" data-action="comment-open" data-id="${e.id}">💬 Προσθήκη σχολίου</button>`;
-  const cloneButton = e.type === 'membership' ? '' : `<button class="btn btn-sm btn-quiet" data-action="clone-entry" data-id="${e.id}" title="Φτιάχνει ίδιο αίτημα για άλλον αριθμό παροχής">⧉ Αντίγραφο για άλλη παροχή</button>`;
-  const editButton = commentButton + cloneButton + `<button class="btn btn-sm btn-quiet" data-action="edit-open" data-id="${e.id}" data-project="${projectId}">✎ Επεξεργασία</button>`;
+  const editButton = commentButton + `<button class="btn btn-sm btn-quiet" data-action="edit-open" data-id="${e.id}" data-project="${projectId}">✎ Επεξεργασία</button>`;
   const receiptButton = `<button class="btn btn-sm btn-quiet" data-action="download-receipt" data-id="${e.id}" data-project="${projectId}">⬇ Εκτύπωση</button>`;
   if(e.status === 'deleted'){
     return `
@@ -4283,7 +4261,6 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
-    if(action==='clone-entry'){ cloneEntryForSupplies(id); return; }
     if(action==='comment-open'){ state.commentingId = id; state.commentDraft = ''; render(); document.getElementById('comment-input')?.focus(); return; }
     if(action==='comment-cancel'){ state.commentingId = null; state.commentDraft = ''; render(); return; }
     if(action==='comment-send'){ sendComment(id); return; }
