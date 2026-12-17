@@ -17,6 +17,7 @@ const TRACKED_FIELDS = [
   "changeTypeOther",
   "supplyType",
   "isUrgent",
+  "isReady",
   "isNetBilling",
   "isVulnerable",
   "isDistrictHeating",
@@ -47,13 +48,17 @@ export function diffEntry(existing: Record<string, unknown>, data: Record<string
   return out;
 }
 
-type Attachment = { url: string; name: string };
+type Attachment = { url: string; name: string; kind?: string };
 
 export function asAttachments(v: unknown): Attachment[] {
   if (!Array.isArray(v)) return [];
   return v
     .filter((a): a is Attachment => !!a && typeof (a as Attachment).url === "string")
-    .map((a) => ({ url: a.url, name: typeof a.name === "string" && a.name ? a.name : "Αρχείο" }));
+    .map((a) => ({
+      url: a.url,
+      name: typeof a.name === "string" && a.name ? a.name : "Αρχείο",
+      ...(a.kind === "account" || a.kind === "application" ? { kind: a.kind } : {}),
+    }));
 }
 
 export async function logEvent(

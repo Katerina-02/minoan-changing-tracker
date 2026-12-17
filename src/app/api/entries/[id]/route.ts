@@ -26,6 +26,7 @@ const PATCHABLE_FIELDS = [
   "isDistrictHeating",
   "isArvi",
   "isUrgent",
+  "isReady",
   "isNetBilling",
   "changeTypes",
   "changeTypeOther",

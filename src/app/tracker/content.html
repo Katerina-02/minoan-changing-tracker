@@ -277,6 +277,7 @@
   .dup-group{border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-bottom:14px; background:var(--card,#fff);}
   .dup-group h4{margin:0 0 2px; font-size:14px;}
   .dup-group .dg-why{font-size:12px; color:var(--ink-soft); margin-bottom:8px;}
+  .entry.ready{border-left-color:var(--done); background:var(--done-bg);}
   .sel-cb{width:16px; height:16px; margin:0 8px 0 0; vertical-align:-2px; cursor:pointer; accent-color:var(--accent);}
   #bulk-bar{position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:900; background:var(--ink,#1f2937); color:#fff; border-radius:14px; padding:10px 14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; box-shadow:0 8px 28px rgba(0,0,0,.28); max-width:calc(100vw - 24px); font-size:13px;}
   #bulk-bar .bb-count{font-weight:700; margin-right:4px;}
@@ -663,6 +664,8 @@ const state = {
   mFilterHeating: false,
   mFilterArvi: false,
   mFilterPartial: false,
+  mFilterReady: false,
+  viewCreator: '',           // "Καταχωρήθηκε από" filter (email), '' = everyone
   mFilterUrgent: false,
   mFilterNetBilling: false,
   changeTypeFilter: [], // "change" view — selected change-type ids to filter by (OR'd together)
@@ -732,6 +735,7 @@ function entryToExportRow(e, opts={}){
   row['Είδος παροχής'] = isMembership ? supplyTypeLabel(e) : '';
   row['Ιδιότητες'] = isMembership ? entryFlagsLabel(e) : '';
   row['Άμεση προτεραιότητα'] = e.isUrgent ? 'ΝΑΙ' : '';
+  row['Έτοιμο για ένταξη'] = isMembership && e.isReady ? 'ΝΑΙ' : '';
   row['Κατάσταση'] = STATUS_LABEL[e.status] || e.status;
   row['Περιγραφή'] = e.description || '';
   row['Στοιχεία επικοινωνίας'] = e.contactInfo || '';
@@ -1098,7 +1102,7 @@ const HISTORY_FIELD_LABELS = {
   status:'Κατάσταση', lastName:'Επώνυμο', firstName:'Όνομα', afm:'ΑΦΜ', supplyNumber:'Αρ. παροχής',
   contactInfo:'Στοιχεία επικοινωνίας', contactPersonName:'Επικοινωνία με', description:'Περιγραφή',
   projectId:'Έργο', changeTypes:'Είδος αλλαγής', changeTypeOther:'Είδος αλλαγής (άλλο)', supplyType:'Είδος παροχής',
-  isUrgent:'Άμεση προτεραιότητα', isNetBilling:'Net billing', isVulnerable:'Ευάλωτος καταναλωτής',
+  isUrgent:'Άμεση προτεραιότητα', isReady:'Έτοιμο για ένταξη', isNetBilling:'Net billing', isVulnerable:'Ευάλωτος καταναλωτής',
   isDistrictHeating:'Τηλεθέρμανση', isArvi:'Άρβη', completedDate:'Ημερομηνία ολοκλήρωσης', deletedDate:'Ημερομηνία διαγραφής',
   deleteReason:'Αιτιολογία διαγραφής', partialNotes:'Σχόλια μερικής εκτέλεσης', membershipChecklist:'Προϋποθέσεις ένταξης',
   attachmentsAdded:'Προστέθηκαν αρχεία', attachmentsRemoved:'Αφαιρέθηκαν αρχεία',
@@ -1579,6 +1583,7 @@ function rowToEntry(row){
     isArvi: !!row.isArvi,
     isUrgent: !!row.isUrgent,
     isNetBilling: !!row.isNetBilling,
+    isReady: !!row.isReady,
     changeTypes: row.changeTypes || [],
     changeTypeOther: row.changeTypeOther || '',
     supplyType: row.supplyType || '',
@@ -2313,6 +2318,7 @@ function renderEntryActions(e, projectId){
   }
   if(e.type === 'membership'){
     return `
+      <button class="btn btn-sm ${e.isReady ? 'btn-primary' : 'btn-quiet'}" data-action="toggle-ready" data-id="${e.id}" title="Σημείωσε ότι έχουν παραληφθεί όλα και είναι έτοιμο για ένταξη">${e.isReady ? '✓ Έτοιμο για ένταξη' : '☐ Έτοιμο για ένταξη'}</button>
       <button class="btn btn-sm btn-done" data-action="membership-complete-ask" data-id="${e.id}" data-project="${projectId}">✓ Ολοκληρώθηκε</button>
       ${editButton}
       ${receiptButton}
@@ -2373,18 +2379,48 @@ function renderPartialNotes(e, projectId, readOnly=false){
   }).join('')}</div>`;
 }
 
+// A pending new-member request that has been marked "ready to enrol" by hand.
+function readyToEnrol(e){
+  return e.type === 'membership' && !!e.isReady && (e.status === 'pending' || e.status === 'partial');
+}
+
+// Label of an attachment on a new-member request: the two documents that must arrive.
+const DOC_KINDS = [{id:'account', label:'Λογαριασμός'}, {id:'application', label:'Αίτηση'}];
+
+function guessDocKind(name){
+  const n = normStr(name);
+  if(n.includes('ΛΟΓΑΡΙΑΣΜ')) return 'account';
+  if(n.includes('ΑΙΤΗΣΗ') || n.includes('ΑΙΤΗΣΗΣ')) return 'application';
+  return '';
+}
+function withGuessedKinds(files){
+  return files.map(f => f.kind ? f : {...f, kind: guessDocKind(f.name)});
+}
+
+function missingDocKinds(e){
+  const have = new Set(filesOf(e).map(f => f.kind).filter(Boolean));
+  return DOC_KINDS.filter(k => !have.has(k.id));
+}
+
 function attachmentViewUrl(e, i=0){
   return '/api/files/' + encodeURIComponent(e.id) + (i ? '?i=' + i : '');
 }
 
 function renderAttachmentLink(e){
   const files = filesOf(e);
-  if(!files.length) return '';
-  return `<div class="entry-attachment">${files.map((f,i) => `<a href="${esc(attachmentViewUrl(e, i))}" target="_blank" rel="noopener" style="margin-right:12px;">📎 ${esc(f.name || 'Αρχείο')}</a>`).join('')}</div>`;
+  const open = e.type === 'membership' && (e.status === 'pending' || e.status === 'partial');
+  // New-member requests: label each file and show at a glance which documents are still missing.
+  const docStatus = open ? `<div class="entry-attachment" style="font-weight:600;">${DOC_KINDS.map(k => {
+      const has = files.some(f => f.kind === k.id);
+      return `<span style="margin-right:14px; color:${has ? 'var(--done)' : 'var(--danger)'};">${has ? '✓' : '✗'} ${k.label}${has ? '' : ' (λείπει)'}</span>`;
+    }).join('')}</div>` : '';
+  if(!files.length) return docStatus;
+  return docStatus + `<div class="entry-attachment">${files.map((f,i) => `<span style="margin-right:14px; white-space:nowrap;"><a href="${esc(attachmentViewUrl(e, i))}" target="_blank" rel="noopener">📎 ${esc(f.name || 'Αρχείο')}</a>${open ? ` <select class="doc-kind" data-id="${e.id}" data-index="${i}" style="font-size:12px; padding:1px 4px;"><option value="">χωρίς ετικέτα</option>${DOC_KINDS.map(k => `<option value="${k.id}" ${f.kind === k.id ? 'selected' : ''}>${k.label}</option>`).join('')}</select>` : (f.kind ? ` <span class="muted">(${esc((DOC_KINDS.find(k => k.id === f.kind)||{}).label || '')})</span>` : '')}</span>`).join('')}</div>`;
 }
 
 function renderEntry(e, projectId, priority, opts={}){
-  const cls = e.status === 'partial' ? 'partial' : (e.status === 'done' ? 'done' : (e.status === 'deleted' ? 'deleted' : ''));
+  let cls = e.status === 'partial' ? 'partial' : (e.status === 'done' ? 'done' : (e.status === 'deleted' ? 'deleted' : ''));
+  if(readyToEnrol(e)) cls += ' ready';
   let extra = '';
   if(e.status === 'partial'){
     extra = renderPartialNotes(e, projectId);
@@ -2461,6 +2497,8 @@ function renderEntry(e, projectId, priority, opts={}){
     ? `<span class="badge-partial" style="color:var(--accent-dark); background:var(--accent-soft); border-color:var(--accent);">Net billing</span>`
     : '') + (e.isUrgent
     ? `<span class="badge-partial" style="color:#fff; background:var(--danger); border-color:var(--danger); font-weight:700;">🚨 ΑΜΕΣΗ ΠΡΟΤΕΡΑΙΟΤΗΤΑ</span>`
+    : '') + (readyToEnrol(e)
+    ? `<span class="badge-partial" style="color:#fff; background:var(--done); border-color:var(--done); font-weight:700;">✓ ΕΤΟΙΜΟ ΓΙΑ ΕΝΤΑΞΗ</span>`
     : '');
 
   if(state.editingEntryId === e.id && state.editingEntryProjectId === projectId){
@@ -3676,6 +3714,13 @@ function renderHome(){
 
 /* ---------- render: VIEW page ---------- */
 
+// Everyone who has registered a request (plus the known admins), as [email, display name].
+function creatorOptions(){
+  const emails = new Set(Object.keys(state.users || {}));
+  Object.keys(state.entries).forEach(k => (state.entries[k] || []).forEach(e => { if(e.createdByEmail) emails.add(e.createdByEmail); }));
+  return [...emails].map(em => [em, creatorLabel(em)]).sort((a, b) => a[1].localeCompare(b[1], 'el'));
+}
+
 function renderViewFilters(searchLabel){
   return `
     <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-end; margin-bottom:20px;">
@@ -3690,6 +3735,13 @@ function renderViewFilters(searchLabel){
       <div class="field" style="margin-bottom:0;">
         <label for="in-view-date-to">Έως ημερομηνία</label>
         <input type="date" id="in-view-date-to" value="${esc(state.viewDateTo)}">
+      </div>
+      <div class="field" style="margin-bottom:0;">
+        <label for="in-view-creator">Καταχωρήθηκε από</label>
+        <select id="in-view-creator">
+          <option value="">Όλοι</option>
+          ${creatorOptions().map(([email, name]) => `<option value="${esc(email)}" ${state.viewCreator === email ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+        </select>
       </div>
       ${(state.viewDateFrom || state.viewDateTo) ? `<button class="btn btn-sm btn-quiet" data-action="clear-view-dates" style="margin-bottom:1px;">Καθαρισμός ημερομηνιών</button>` : ''}
     </div>`;
@@ -3722,6 +3774,7 @@ function renderChangeTypeFilters(){
 }
 
 function entryMatchesQuery(e, q){
+  if(state.viewCreator && e.createdByEmail !== state.viewCreator) return false;
   if(state.viewDateFrom && e.date < state.viewDateFrom) return false;
   if(state.viewDateTo && e.date > state.viewDateTo) return false;
   if(!q) return true;
@@ -3742,7 +3795,7 @@ function isPartialMembership(e){
 }
 
 function membershipAttributeFilterActive(){
-  return state.mFilterVulnerable || state.mFilterHeating || state.mFilterArvi || state.mFilterPartial || state.mFilterUrgent || state.mFilterNetBilling;
+  return state.mFilterVulnerable || state.mFilterHeating || state.mFilterArvi || state.mFilterPartial || state.mFilterUrgent || state.mFilterNetBilling || state.mFilterReady;
 }
 
 // Multiple checked filters are OR'd together — checking more boxes widens
@@ -3754,7 +3807,8 @@ function membershipEntryMatchesFilters(e){
     || (state.mFilterArvi && e.isArvi)
     || (state.mFilterUrgent && e.isUrgent)
     || (state.mFilterNetBilling && e.isNetBilling)
-    || (state.mFilterPartial && isPartialMembership(e));
+    || (state.mFilterPartial && isPartialMembership(e))
+    || (state.mFilterReady && readyToEnrol(e));
 }
 
 // Keeps a collapsed "Ολοκληρωμένες"/"Διαγραμμένες" <details> section open
@@ -3813,7 +3867,7 @@ function renderView(){
       mainHtml = `<div class="empty-state">Φόρτωση…</div>`;
     } else {
       const q = state.viewSearchQuery.trim().toLowerCase();
-      const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || typeFilterActive();
+      const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.viewCreator || typeFilterActive();
       const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
       const combinedPending = numberedPending(state.currentProject);
@@ -3888,7 +3942,7 @@ function renderView(){
     mainHtml = `<div class="empty-state">Φόρτωση…</div>`;
   } else {
     const q = state.viewSearchQuery.trim().toLowerCase();
-    const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || typeFilterActive();
+    const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.viewCreator || typeFilterActive();
     const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
     const pending = getPendingSorted(state.currentProject);
@@ -4021,6 +4075,7 @@ function renderMembershipView(){
         <label class="checkbox-row"><input type="checkbox" id="mf-heating" ${state.mFilterHeating?'checked':''}> Τηλεθέρμανση</label>
         <label class="checkbox-row"><input type="checkbox" id="mf-arvi" ${state.mFilterArvi?'checked':''}> Άρβη</label>
         <label class="checkbox-row"><input type="checkbox" id="mf-netbilling" ${state.mFilterNetBilling?'checked':''}> Net billing</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-ready" ${state.mFilterReady?'checked':''}> Έτοιμα για ένταξη</label>
         <label class="checkbox-row"><input type="checkbox" id="mf-partial" ${state.mFilterPartial?'checked':''}> Μερική ολοκλήρωση</label>
       </div>
 
@@ -4108,6 +4163,11 @@ document.addEventListener('click', async (ev)=>{
     if(action==='print-view'){ printCurrentPending(); return; }
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
+    if(action==='toggle-ready'){
+      const found = findEntryAnywhere(id);
+      if(found){ found.e.isReady = !found.e.isReady; render(); patchEntry(id, {isReady: found.e.isReady}).then(ok => { if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); }); }
+      return;
+    }
     if(action==='stats-scope'){ state.statsScope = btn.dataset.value; render(); return; }
     if(action==='stats-range'){ state.statsMonths = Number(btn.dataset.value); render(); return; }
     if(action==='stats-export'){ exportTrendXlsx(); return; }
@@ -4311,7 +4371,7 @@ document.addEventListener('click', async (ev)=>{
         const kept = filesOf(cur || {}).filter((f, i) => !removeIdx.has(i));
         const up = await uploadAttachments(newFiles);
         if(up.failed) return; // the toast already told what went wrong; the edit form stays open
-        fields.attachments = [...kept, ...up.files];
+        fields.attachments = [...kept, ...((cur && cur.type === 'membership') ? withGuessedKinds(up.files) : up.files)];
       }
       updateEntryFields(id, pid, fields);
     }
@@ -4326,6 +4386,7 @@ document.addEventListener('click', async (ev)=>{
     else if(action==='clear-view-dates'){
       state.viewDateFrom = '';
       state.viewDateTo = '';
+      state.viewCreator = '';
       render();
     }
     else if(action==='clear-changetype-filter'){
@@ -4454,6 +4515,7 @@ document.addEventListener('click', async (ev)=>{
       clearFieldErrors(['in-supply', 'in-lastname', 'in-firstname', 'in-afm', 'in-desc']);
     }, 0);
     const upload = await uploadAttachments(attachmentFiles);
+    if(isMembership) upload.files = withGuessedKinds(upload.files);
     const entrySaved = await addEntry(bucketId, formType, date, lastName, firstName, afm, supplyNumber, contact, contactName, desc, upload.files, isVulnerable, isDistrictHeating, changeTypes, changeTypeOther, supplyType, isArvi, isUrgent, isNetBilling);
     const contactSaved = await addOrUpdateContact(lastName, firstName, afm, contact, contactName, isMembership ? null : projectId);
     const memberSaved = entrySaved ? await saveMemberRow(afm, supplyNumber.trim(), lastName, firstName, contact, isMembership ? 'Αίτημα νέου μέλους' : (proj ? proj.name : '')) : true;
@@ -4598,6 +4660,23 @@ document.addEventListener('change', (ev)=>{
   }
   if(ev.target.id === 'mf-netbilling'){
     state.mFilterNetBilling = ev.target.checked;
+    render();
+  }
+  if(ev.target.classList.contains('doc-kind')){
+    const found = findEntryAnywhere(ev.target.dataset.id);
+    if(found){
+      found.e.attachments = filesOf(found.e).map((f, i) => i === Number(ev.target.dataset.index) ? {...f, kind: ev.target.value} : f);
+      render();
+      patchEntry(found.e.id, {attachments: found.e.attachments}).then(ok => { if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); });
+    }
+    return;
+  }
+  if(ev.target.id === 'in-view-creator'){
+    state.viewCreator = ev.target.value;
+    render();
+  }
+  if(ev.target.id === 'mf-ready'){
+    state.mFilterReady = ev.target.checked;
     render();
   }
   if(ev.target.id === 'mf-partial'){
