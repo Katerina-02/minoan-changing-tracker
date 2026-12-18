@@ -208,6 +208,10 @@
     min-width:0;
   }
   .project-title{font-size:22px; margin-bottom:2px;}
+  .deadline-bar{display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; margin:0 0 12px; padding:7px 12px; border-radius:8px; font-size:12.5px; background:#F1F4F7; color:var(--ink-soft); border:1px solid var(--line);}
+  .deadline-bar strong{color:var(--ink);}
+  .deadline-bar.soon{background:var(--mustard-bg); border-color:var(--mustard-line);}
+  .deadline-bar.urgent{background:var(--danger-bg); border-color:#F1C2C2;}
   .project-sub{color:var(--ink-soft); font-size:13px; margin-bottom:24px;}
 
   section.list-section{margin-bottom:14px;}
@@ -3963,6 +3967,25 @@ function renderSidebarTabs(allLoaded){
     + tabBtn(MEMBERSHIP_BUCKET, 'Ν', 'ΝΕΑ ΜΕΛΗ', 'r10', membershipLoaded ? membershipPendingSorted().length : null);
 }
 
+// Changes are processed monthly: what is sent by the 20th takes effect from the next month,
+// anything later from the month after that. Shows the next 20th, the days left and the open changes.
+const MONTHS_ACC = ['Ιανουάριο','Φεβρουάριο','Μάρτιο','Απρίλιο','Μάιο','Ιούνιο','Ιούλιο','Αύγουστο','Σεπτέμβριο','Οκτώβριο','Νοέμβριο','Δεκέμβριο'];
+function renderDeadlineBar(){
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let cutoff = new Date(today.getFullYear(), today.getMonth(), 20);
+  if(today > cutoff) cutoff = new Date(today.getFullYear(), today.getMonth() + 1, 20);
+  const days = Math.round((cutoff - today) / 86400000);
+  const m1 = MONTHS_ACC[(cutoff.getMonth() + 1) % 12], m2 = MONTHS_ACC[(cutoff.getMonth() + 2) % 12];
+  let open = 0;
+  REAL_PROJECTS.forEach(p => (state.entries[p.id] || []).forEach(e => {
+    if(e.type !== 'membership' && (e.status === 'pending' || e.status === 'partial')) open++;
+  }));
+  const when = days === 0 ? 'σήμερα' : days === 1 ? 'αύριο' : `σε ${days} ημέρες`;
+  const cls = days <= 3 ? 'urgent' : days <= 7 ? 'soon' : '';
+  return `<div class="deadline-bar ${cls}"><span>Προθεσμία αλλαγών: <strong>20/${cutoff.getMonth() + 1}</strong> · ${when}</span><span>Ισχύουν από ${m1} (αν σταλούν αργότερα, από ${m2})</span><span><strong>${open}</strong> εκκρεμ${open === 1 ? 'ής' : 'είς'} αλλαγ${open === 1 ? 'ή' : 'ές'}</span></div>`;
+}
+
 function renderView(){
   const isAll = state.currentProject === ALL_ID || state.currentProject === EVERY_ID;
   const isEvery = state.currentProject === EVERY_ID;
@@ -4020,6 +4043,7 @@ function renderView(){
         : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αλλαγή.</div>`);
 
       mainHtml = `
+        ${renderDeadlineBar()}
         <div class="project-title">${checkTab ? esc(checkTab.name) : SCOPE_NAMES[state.currentProject]}</div>
         <div class="project-sub">${combinedPending.length} εκκρεμότητ${combinedPending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''} · ${combinedDone.length} ολοκληρωμέν${combinedDone.length===1?'η':'ες'}${combinedDeleted.length ? ` · ${combinedDeleted.length} διαγραμμέν${combinedDeleted.length===1?'η':'ες'}` : ''}</div>
 
@@ -4092,6 +4116,7 @@ function renderView(){
       : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αλλαγή.</div>`);
 
     mainHtml = `
+      ${renderDeadlineBar()}
       <div class="project-title">${esc(proj.name)}</div>
       <div class="project-sub">${pending.length} εκκρεμότητ${pending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''} · ${done.length} ολοκληρωμέν${done.length===1?'η':'ες'}${deleted.length ? ` · ${deleted.length} διαγραμμέν${deleted.length===1?'η':'ες'}` : ''}</div>
 
