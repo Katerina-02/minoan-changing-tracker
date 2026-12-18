@@ -38,7 +38,8 @@ export async function buildBackup(): Promise<BackupFile[]> {
     "Περιγραφή": e.description,
     "Κατάσταση": e.status,
     "Άμεση προτεραιότητα": e.isUrgent ? "ΝΑΙ" : "",
-    "Ολοκληρώθηκε": day(e.completedDate),
+    "Προστέθηκε σε λίστα": day(e.listedDate),
+    "Στάλθηκε": day(e.completedDate),
     "Διαγράφηκε": day(e.deletedDate),
     "Αιτιολογία διαγραφής": e.deleteReason ?? "",
     "Σχόλια μερικής εκτέλεσης": Array.isArray(e.partialNotes)

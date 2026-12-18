@@ -17,6 +17,7 @@ const PATCHABLE_FIELDS = [
   "status",
   "partialNotes",
   "completedDate",
+  "listedDate",
   "deletedDate",
   "deleteReason",
   "attachments",
@@ -44,7 +45,7 @@ export async function PATCH(
   const data: Record<string, unknown> = {};
   for (const field of PATCHABLE_FIELDS) {
     if (!(field in body)) continue;
-    if (field === "completedDate" || field === "deletedDate") {
+    if (field === "completedDate" || field === "deletedDate" || field === "listedDate") {
       data[field] = body[field] ? new Date(body[field]) : null;
     } else if (field === "attachments") {
       data[field] = asAttachments(body[field]);

@@ -30,6 +30,7 @@ model Entry {
   status              String    @default("pending")
   partialNotes        Json      @default("[]")
   completedDate       DateTime? @db.Date
+  listedDate          DateTime? @db.Date   // "Προστέθηκε σε λίστα" (before it is sent = completedDate)
   deletedDate         DateTime? @db.Date
   deleteReason        String?
   fileUrl             String?   // legacy single attachment — superseded by attachments (kept, no longer read)

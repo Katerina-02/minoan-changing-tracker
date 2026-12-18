@@ -685,6 +685,7 @@ const state = {
   mFilterArvi: false,
   mFilterPartial: false,
   mFilterReady: false,
+  viewListed: '',            // "Λίστα" filter: '' = all, 'listed' = added to a list but not sent, 'unlisted' = not yet on a list
   viewCreator: '',           // "Καταχωρήθηκε από" filter (email), '' = everyone
   mFilterUrgent: false,
   mFilterNetBilling: false,
@@ -761,7 +762,8 @@ function entryToExportRow(e, opts={}){
   row['Στοιχεία επικοινωνίας'] = e.contactInfo || '';
   row['Επικοινωνία με'] = e.contactPersonName || '';
   row['Σχόλια μερικής εκτέλεσης'] = partialNotesOf(e).map(n => `${toDisplayDate(n.date)}: ${n.text}`).join(' | ');
-  row['Ολοκληρώθηκε στις'] = e.status === 'done' ? toDisplayDate(e.completedDate) : '';
+  row['Προστέθηκε σε λίστα'] = e.listedDate ? toDisplayDate(e.listedDate) : '';
+  row['Στάλθηκε στις'] = e.status === 'done' ? toDisplayDate(e.completedDate) : '';
   row['Διαγράφηκε στις'] = e.status === 'deleted' ? toDisplayDate(e.deletedDate) : '';
   row['Αιτιολογία διαγραφής'] = e.status === 'deleted' ? (e.deleteReason || '') : '';
   row['Μήνες σε εκκρεμότητα'] = isStale(e) ? monthsActive(e) : '';
@@ -1037,7 +1039,8 @@ function renderBulkBar(){
   }
   bar.innerHTML = `<span class="bb-count">${sel.length} επιλεγμένα</span>
     <button data-action="bulk-select-visible">Επιλογή όλων των εμφανιζόμενων</button>
-    <button data-action="bulk-complete">✓ Ολοκλήρωση</button>
+    <button data-action="bulk-listed">📋 Προστέθηκε σε λίστα</button>
+    <button data-action="bulk-complete">✓ Στάλθηκαν</button>
     <button data-action="bulk-urgent">${allUrgent ? '⚡ Αφαίρεση άμεσης' : '⚡ Άμεση προτεραιότητα'}</button>
     <button data-action="bulk-excel">⬇ Excel</button>
     <button data-action="bulk-print">🖨 Εκτύπωση</button>
@@ -1067,7 +1070,7 @@ async function bulkComplete(){
   const skipped = sel.length - eligible.length;
   if(!eligible.length){ showToast('Κανένα από τα επιλεγμένα δεν μπορεί να ολοκληρωθεί μαζικά (τα αιτήματα νέων μελών ολοκληρώνονται ένα-ένα).'); return; }
   const files = eligible.reduce((n, {e}) => n + filesOf(e).length, 0);
-  const msg = `Ολοκλήρωση ${eligible.length} αιτημάτων;` +
+  const msg = `Σημείωση ως «Στάλθηκε» για ${eligible.length} αιτήματα;` +
     (files ? `\n\n${files === 1 ? 'Το 1 συνημμένο αρχείο τους θα διαγραφεί' : 'Τα '+files+' συνημμένα αρχεία τους θα διαγραφούν'} μόνιμα.` : '') +
     (skipped ? `\n\n(${skipped} επιλεγμένα θα παραλειφθούν — δεν είναι εκκρεμή ή είναι αιτήματα νέων μελών.)` : '');
   if(!window.confirm(msg)) return;
@@ -1081,7 +1084,7 @@ async function bulkComplete(){
   });
   render();
   const results = await Promise.all(jobs);
-  showToast(results.every(Boolean) ? `Ολοκληρώθηκαν ${eligible.length} αιτήματα.` : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
+  showToast(results.every(Boolean) ? `Σημειώθηκαν ως «Στάλθηκε» ${eligible.length} αιτήματα.` : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
 }
 
 async function bulkToggleUrgent(){
@@ -1127,7 +1130,7 @@ const HISTORY_FIELD_LABELS = {
   contactInfo:'Στοιχεία επικοινωνίας', contactPersonName:'Επικοινωνία με', description:'Περιγραφή',
   projectId:'Έργο', changeTypes:'Είδος αλλαγής', changeTypeOther:'Είδος αλλαγής (άλλο)', supplyType:'Είδος παροχής',
   isUrgent:'Άμεση προτεραιότητα', isReady:'Έτοιμο για ένταξη', isNetBilling:'Net billing', isVulnerable:'Ευάλωτος καταναλωτής',
-  isDistrictHeating:'Τηλεθέρμανση', isArvi:'Άρβη', completedDate:'Ημερομηνία ολοκλήρωσης', deletedDate:'Ημερομηνία διαγραφής',
+  isDistrictHeating:'Τηλεθέρμανση', isArvi:'Άρβη', completedDate:'Ημερομηνία ολοκλήρωσης/αποστολής', listedDate:'Προστέθηκε σε λίστα', deletedDate:'Ημερομηνία διαγραφής',
   deleteReason:'Αιτιολογία διαγραφής', partialNotes:'Σχόλια μερικής εκτέλεσης', membershipChecklist:'Προϋποθέσεις ένταξης',
   attachmentsAdded:'Προστέθηκαν αρχεία', attachmentsRemoved:'Αφαιρέθηκαν αρχεία',
 };
@@ -1139,7 +1142,7 @@ function historyValue(field, v){
   if(field === 'projectId'){ const p = PROJECTS.find(x => x.id === v); return p ? p.name : String(v); }
   if(field === 'changeTypes') return (v.length ? v.map(id => (CHANGE_TYPES.find(c => c.id === id)||{label:id}).label).join(', ') : '—');
   if(field === 'supplyType'){ const t = SUPPLY_TYPES.find(x => x.id === v); return t ? t.label : v; }
-  if(field === 'completedDate' || field === 'deletedDate') return toDisplayDate(String(v).slice(0,10));
+  if(field === 'completedDate' || field === 'deletedDate' || field === 'listedDate') return toDisplayDate(String(v).slice(0,10));
   if(field === 'attachmentsAdded' || field === 'attachmentsRemoved') return v.join(', ');
   if(field === 'partialNotes') return v.length + ' σχόλι' + (v.length === 1 ? 'ο' : 'α');
   if(field === 'membershipChecklist'){
@@ -1286,7 +1289,8 @@ async function printEntrySheet(id){
     ['Είδος παροχής', isMembership ? supplyTypeLabel(e) : ''],
     ['Ιδιότητες', isMembership ? entryFlagsLabel(e) : ''],
     ['Άμεση προτεραιότητα', e.isUrgent ? 'ΝΑΙ' : ''],
-    ['Ολοκληρώθηκε στις', e.status === 'done' ? toDisplayDate(e.completedDate) : ''],
+    ['Προστέθηκε σε λίστα', e.listedDate ? toDisplayDate(e.listedDate) : ''],
+    ['Στάλθηκε στις', e.status === 'done' ? toDisplayDate(e.completedDate) : ''],
     ['Διαγράφηκε στις', e.status === 'deleted' ? toDisplayDate(e.deletedDate) : ''],
     ['Αιτιολογία διαγραφής', e.status === 'deleted' ? e.deleteReason : ''],
     ['Καταχωρήθηκε από', e.createdByEmail ? creatorLabel(e.createdByEmail) : ''],
@@ -1433,7 +1437,8 @@ function downloadReceipt(id, projectId){
     (e.type !== 'membership' && changeTypesLabel(e)) ? ['Είδος αλλαγής', changeTypesLabel(e)] : null,
     (e.type === 'membership' && supplyTypeLabel(e)) ? ['Είδος παροχής', supplyTypeLabel(e)] : null,
     ['Κατάσταση', STATUS_LABEL[e.status] || e.status],
-    e.status === 'done' ? ['Ολοκληρώθηκε στις', toDisplayDate(e.completedDate)] : null,
+    e.listedDate ? ['Προστέθηκε σε λίστα', toDisplayDate(e.listedDate)] : null,
+    e.status === 'done' ? ['Στάλθηκε στις', toDisplayDate(e.completedDate)] : null,
   ].filter(Boolean).map(([label, value]) => `
     <tr><td class="r-label">${esc(label)}</td><td class="r-value">${esc(String(value))}</td></tr>
   `).join('');
@@ -2438,7 +2443,8 @@ function renderEntryActions(e, projectId){
     `;
   }
   return `
-    <button class="btn btn-sm btn-done" data-action="done" data-id="${e.id}" data-project="${projectId}">✓ Ολοκληρώθηκε</button>
+    <button class="btn btn-sm ${e.listedDate ? 'btn-quiet' : 'btn-partial'}" data-action="toggle-listed" data-id="${e.id}" data-project="${projectId}" title="Σημείωσε ότι το αίτημα προστέθηκε σε λίστα (δεν έχει σταλεί ακόμα)">${e.listedDate ? '↩ Αφαίρεση από λίστα' : '📋 Προστέθηκε σε λίστα'}</button>
+    <button class="btn btn-sm btn-done" data-action="done" data-id="${e.id}" data-project="${projectId}">✓ Στάλθηκε</button>
     <button class="btn btn-sm btn-partial" data-action="partial-open" data-id="${e.id}" data-project="${projectId}">${e.status==='partial' ? '✎ Ενημέρωση' : '½ Μερική'}</button>
     ${editButton}
     ${receiptButton}
@@ -2542,7 +2548,7 @@ function renderEntry(e, projectId, priority, opts={}){
       const enrolledProj = PROJECTS.find(p=>p.id===e.projectId);
       extra = `<div class="entry-completed-date">Ολοκληρώθηκε: ${toDisplayDate(e.completedDate)}${enrolledProj ? ` — Έργο ένταξης: ${esc(enrolledProj.name)}` : ''}</div>`;
     } else {
-      extra = `<div class="entry-completed-date">Ολοκληρώθηκε: ${toDisplayDate(e.completedDate)}</div>` + renderPartialNotes(e, projectId, true);
+      extra = `<div class="entry-completed-date">${e.listedDate ? 'Προστέθηκε σε λίστα: ' + toDisplayDate(e.listedDate) + ' · ' : ''}Στάλθηκε: ${toDisplayDate(e.completedDate)}</div>` + renderPartialNotes(e, projectId, true);
     }
   }
   if(e.status === 'deleted'){
@@ -2594,6 +2600,9 @@ function renderEntry(e, projectId, priority, opts={}){
       projectBadge = `<span class="badge-partial" style="color:${cw.dark}; background:${cw.soft}; border-color:${cw.c};">${esc(proj.name)}</span>`;
     }
   }
+  const listedBadge = isListed(e)
+    ? `<span class="badge-partial" style="color:var(--teal); background:var(--teal-bg); border-color:var(--teal); font-weight:700;">📋 Σε λίστα ${esc(toDisplayDate(e.listedDate))}</span>`
+    : '';
   const staleBadge = isStale(e)
     ? `<span class="badge-partial" style="color:var(--mustard); background:var(--mustard-bg); border-color:var(--mustard);">⏳ ${monthsActive(e)} μήνες</span>`
     : '';
@@ -2611,7 +2620,7 @@ function renderEntry(e, projectId, priority, opts={}){
     ? `<span class="badge-partial" style="color:#fff; background:var(--danger); border-color:var(--danger); font-weight:700;">🚨 ΑΜΕΣΗ ΠΡΟΤΕΡΑΙΟΤΗΤΑ</span>`
     : '') + (readyToEnrol(e)
     ? `<span class="badge-partial" style="color:#fff; background:var(--done); border-color:var(--done); font-weight:700;">✓ ΕΤΟΙΜΟ ΓΙΑ ΕΝΤΑΞΗ</span>`
-    : '');
+    : '') + listedBadge;
 
   if(state.editingEntryId === e.id && state.editingEntryProjectId === projectId){
     const {last, first} = nameParts(e);
@@ -2777,6 +2786,29 @@ function scopeEntries(scopeId){
   return out;
 }
 
+// Two-step completion of a change request: "Προστέθηκε σε λίστα" (listedDate) and then "Στάλθηκε" (status done).
+function isListed(e){
+  return e.type !== 'membership' && !!e.listedDate && (e.status === 'pending' || e.status === 'partial');
+}
+async function toggleListed(id, projectId){
+  const e = (state.entries[projectId] || []).find(x => x.id === id);
+  if(!e || e.type === 'membership') return;
+  const val = e.listedDate ? null : todayISO();
+  e.listedDate = val;
+  render();
+  if(!(await patchEntry(id, {listedDate: val}))) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.');
+}
+async function bulkListed(){
+  const eligible = selectedEntries().filter(({e}) => e.type !== 'membership' && (e.status === 'pending' || e.status === 'partial'));
+  if(!eligible.length){ showToast('Κανένα από τα επιλεγμένα δεν μπορεί να μπει σε λίστα.'); return; }
+  const add = !eligible.every(({e}) => e.listedDate);
+  const val = add ? todayISO() : null;
+  const jobs = eligible.filter(({e}) => !!e.listedDate !== add).map(({e}) => { e.listedDate = val; delete state.selected[e.id]; return patchEntry(e.id, {listedDate: val}); });
+  render();
+  const results = await Promise.all(jobs);
+  showToast(results.every(Boolean) ? (add ? 'Προστέθηκαν σε λίστα.' : 'Αφαιρέθηκαν από τη λίστα.') : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
+}
+
 function pendingInScope(scopeId){
   return scopeEntries(scopeId)
     .filter(({e}) => e.status==='pending' || e.status==='partial')
@@ -2802,7 +2834,7 @@ function renderSearchResult(e, proj, priority){
       const enrolledProj = PROJECTS.find(p=>p.id===e.projectId);
       extra = `<div class="entry-completed-date">Ολοκληρώθηκε: ${toDisplayDate(e.completedDate)}${enrolledProj ? ` — Έργο ένταξης: ${esc(enrolledProj.name)}` : ''}</div>`;
     } else {
-      extra = `<div class="entry-completed-date">Ολοκληρώθηκε: ${toDisplayDate(e.completedDate)}</div>` + renderPartialNotes(e, proj.id, true);
+      extra = `<div class="entry-completed-date">${e.listedDate ? 'Προστέθηκε σε λίστα: ' + toDisplayDate(e.listedDate) + ' · ' : ''}Στάλθηκε: ${toDisplayDate(e.completedDate)}</div>` + renderPartialNotes(e, proj.id, true);
     }
   }
   const vulnerableBadge = e.isVulnerable
@@ -3856,6 +3888,14 @@ function renderViewFilters(searchLabel){
         <input type="date" id="in-view-date-to" value="${esc(state.viewDateTo)}">
       </div>
       <div class="field" style="margin-bottom:0;">
+        <label for="in-view-listed">Λίστα</label>
+        <select id="in-view-listed">
+          <option value="" ${!state.viewListed ? 'selected' : ''}>Όλα</option>
+          <option value="listed" ${state.viewListed === 'listed' ? 'selected' : ''}>Σε λίστα, δεν στάλθηκαν</option>
+          <option value="unlisted" ${state.viewListed === 'unlisted' ? 'selected' : ''}>Δεν έχουν μπει σε λίστα</option>
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:0;">
         <label for="in-view-creator">Καταχωρήθηκε από</label>
         <select id="in-view-creator">
           <option value="">Όλοι</option>
@@ -3894,6 +3934,10 @@ function renderChangeTypeFilters(){
 
 function entryMatchesQuery(e, q){
   if(state.viewCreator && e.createdByEmail !== state.viewCreator) return false;
+  if(state.viewListed && e.type !== 'membership' && (e.status === 'pending' || e.status === 'partial')){
+    if(state.viewListed === 'listed' && !e.listedDate) return false;
+    if(state.viewListed === 'unlisted' && e.listedDate) return false;
+  }
   if(state.viewDateFrom && e.date < state.viewDateFrom) return false;
   if(state.viewDateTo && e.date > state.viewDateTo) return false;
   if(!q) return true;
@@ -3977,13 +4021,13 @@ function renderDeadlineBar(){
   if(today > cutoff) cutoff = new Date(today.getFullYear(), today.getMonth() + 1, 20);
   const days = Math.round((cutoff - today) / 86400000);
   const m1 = MONTHS_ACC[(cutoff.getMonth() + 1) % 12], m2 = MONTHS_ACC[(cutoff.getMonth() + 2) % 12];
-  let open = 0;
+  let open = 0, listed = 0;
   REAL_PROJECTS.forEach(p => (state.entries[p.id] || []).forEach(e => {
-    if(e.type !== 'membership' && (e.status === 'pending' || e.status === 'partial')) open++;
+    if(e.type !== 'membership' && (e.status === 'pending' || e.status === 'partial')){ open++; if(e.listedDate) listed++; }
   }));
   const when = days === 0 ? 'σήμερα' : days === 1 ? 'αύριο' : `σε ${days} ημέρες`;
   const cls = days <= 3 ? 'urgent' : days <= 7 ? 'soon' : '';
-  return `<div class="deadline-bar ${cls}"><span>Προθεσμία αλλαγών: <strong>20/${cutoff.getMonth() + 1}</strong> · ${when}</span><span>Ισχύουν από ${m1} (αν σταλούν αργότερα, από ${m2})</span><span><strong>${open}</strong> εκκρεμ${open === 1 ? 'ής' : 'είς'} αλλαγ${open === 1 ? 'ή' : 'ές'}</span></div>`;
+  return `<div class="deadline-bar ${cls}"><span>Προθεσμία αλλαγών: <strong>20/${cutoff.getMonth() + 1}</strong> · ${when}</span><span>Ισχύουν από ${m1} (αν σταλούν αργότερα, από ${m2})</span><span><strong>${open}</strong> εκκρεμ${open === 1 ? 'ής' : 'είς'} αλλαγ${open === 1 ? 'ή' : 'ές'}${listed ? ` · <strong>${listed}</strong> σε λίστα` : ''}</span></div>`;
 }
 
 function renderView(){
@@ -4005,7 +4049,7 @@ function renderView(){
       mainHtml = `<div class="empty-state">Φόρτωση…</div>`;
     } else {
       const q = state.viewSearchQuery.trim().toLowerCase();
-      const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.viewCreator || typeFilterActive();
+      const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.viewCreator || !!state.viewListed || typeFilterActive();
       const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
       const combinedPending = numberedPending(state.currentProject);
@@ -4081,7 +4125,7 @@ function renderView(){
     mainHtml = `<div class="empty-state">Φόρτωση…</div>`;
   } else {
     const q = state.viewSearchQuery.trim().toLowerCase();
-    const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.viewCreator || typeFilterActive();
+    const hasFilter = !!q || !!state.viewDateFrom || !!state.viewDateTo || !!state.viewCreator || !!state.viewListed || typeFilterActive();
     const matches = e => entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e);
 
     const pending = getPendingSorted(state.currentProject);
@@ -4346,6 +4390,7 @@ document.addEventListener('click', async (ev)=>{
     if(action==='bulk-select-visible'){ bulkSelectVisible(); return; }
     if(action==='bulk-clear'){ bulkClear(); return; }
     if(action==='bulk-complete'){ bulkComplete(); return; }
+    if(action==='bulk-listed'){ bulkListed(); return; }
     if(action==='bulk-urgent'){ bulkToggleUrgent(); return; }
     if(action==='bulk-excel'){ bulkExcel(); return; }
     if(action==='bulk-print'){ bulkPrint(); return; }
@@ -4361,6 +4406,7 @@ document.addEventListener('click', async (ev)=>{
     }
     else if(action==='switch') switchProject(id);
     else if(action==='done') markDone(id, pid);
+    else if(action==='toggle-listed') toggleListed(id, pid);
     else if(action==='partial-open'){
       state.editingPartialId = id; state.editingPartialProjectId = pid;
       state.deletingId = null; state.deletingProjectId = null;
@@ -4547,6 +4593,7 @@ document.addEventListener('click', async (ev)=>{
       state.viewDateFrom = '';
       state.viewDateTo = '';
       state.viewCreator = '';
+      state.viewListed = '';
       render();
     }
     else if(action==='clear-changetype-filter'){
@@ -4831,6 +4878,10 @@ document.addEventListener('change', (ev)=>{
       patchEntry(found.e.id, {attachments: found.e.attachments}).then(ok => { if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); });
     }
     return;
+  }
+  if(ev.target.id === 'in-view-listed'){
+    state.viewListed = ev.target.value;
+    render();
   }
   if(ev.target.id === 'in-view-creator'){
     state.viewCreator = ev.target.value;

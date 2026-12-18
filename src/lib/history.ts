@@ -23,6 +23,7 @@ const TRACKED_FIELDS = [
   "isDistrictHeating",
   "isArvi",
   "completedDate",
+  "listedDate",
   "deletedDate",
   "deleteReason",
   "partialNotes",
