@@ -635,6 +635,10 @@ const state = {
   comments: {},              // entry id → [{id, at, byEmail, text}] (chat-style comments)
   commentingId: null,        // entry whose comment box is open
   commentDraft: '',
+  editingCommentId: null,    // comment being edited (only its author can)
+  editingCommentEntryId: null,
+  editCommentDraft: '',
+  listedOpen: false,         // the "Σε λίστα" section is expanded
   history: {},               // entry id → events (loaded on demand); a key's presence = panel open
   selected: {},              // "bucketId|entryId" → true — multi-select (bulk actions)
   page: 'home',              // 'home' | 'view' | 'membershipView' | 'search' | 'contacts' | 'stats' | 'account'
@@ -933,7 +937,7 @@ function downloadXlsx(filename, sheetName, rows){
 function exportXlsx(target){
   const q = state.viewSearchQuery.trim().toLowerCase();
 
-  if(target === 'pending' || target === 'done' || target === 'deleted'){
+  if(target === 'pending' || target === 'done' || target === 'deleted' || target === 'listed'){
     const projectId = state.currentProject;
     const proj = PROJECTS.find(p=>p.id===projectId);
     const list = scopeEntries(projectId).map(x => x.e);
@@ -941,24 +945,26 @@ function exportXlsx(target){
     let rows;
     if(target === 'pending'){
       rows = getPendingSorted(projectId).filter(e => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
+    } else if(target === 'listed'){
+      rows = list.filter(e => isListed(e) && (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
     } else {
       rows = list.filter(e => e.status === target && (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
     }
-    const label = target === 'pending' ? 'Εκκρεμότητες' : target === 'done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
+    const label = target === 'pending' ? 'Εκκρεμότητες' : target === 'listed' ? 'Σε λίστα' : target === 'done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
     downloadXlsx(`${proj.name} - ${label}.xlsx`, label, dropEmptyColumns(rows.map(e =>
       entryToExportRow(e, {project: proj.name, withPriority: target === 'pending', priority: pmap.get(e.id)}))));
   }
-  else if(target === 'all-pending' || target === 'all-done' || target === 'all-deleted'){
-    const status = target === 'all-pending' ? null : (target === 'all-done' ? 'done' : 'deleted');
+  else if(target === 'all-pending' || target === 'all-done' || target === 'all-deleted' || target === 'all-listed'){
+    const status = (target === 'all-pending' || target === 'all-listed') ? null : (target === 'all-done' ? 'done' : 'deleted');
     const scope = state.currentProject;
     const tab = CHECK_TABS.find(t => t.id === scope);
     const projName = bucketName;
     const matching = status
       ? scopeEntries(scope).filter(({e}) => e.status === status && (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)))
-      : numberedPending(scope).filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
+      : (target === 'all-listed' ? listedInScope(scope) : numberedPending(scope)).filter(({e}) => (entryMatchesQuery(e, q) && entryMatchesChangeTypeFilter(e)));
     const rows = matching.map(({e, projectId, priority}) =>
-      entryToExportRow(e, {project: projName(projectId), withPriority: !status, priority}));
-    const what = target === 'all-pending' ? 'Εκκρεμότητες' : target === 'all-done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
+      entryToExportRow(e, {project: projName(projectId), withPriority: target === 'all-pending', priority}));
+    const what = target === 'all-pending' ? 'Εκκρεμότητες' : target === 'all-listed' ? 'Σε λίστα' : target === 'all-done' ? 'Ολοκληρωμένες' : 'Διαγραμμένες';
     const label = tab ? `${tab.name} - ${what}` : `${SCOPE_NAMES[scope]} - ${what}`;
     downloadXlsx(`${label}.xlsx`, label, dropEmptyColumns(rows));
   }
@@ -1231,7 +1237,7 @@ function toggleHistory(id){
 
 // The card shows only the essentials; comments, files, history and print live behind a small arrow.
 function isExpanded(e){
-  return !!state.expanded[e.id] || state.commentingId === e.id;
+  return !!state.expanded[e.id] || state.commentingId === e.id || state.editingCommentEntryId === e.id;
 }
 function expandToggle(e){
   const open = isExpanded(e);
@@ -1724,7 +1730,7 @@ async function loadComments(){
     rows.forEach(r => (map[r.entryId] || (map[r.entryId] = [])).push(r));
     const changed = JSON.stringify(map) !== JSON.stringify(state.comments);
     state.comments = map;
-    if(changed && state.page !== 'home' && !state.commentingId) render();
+    if(changed && state.page !== 'home' && !state.commentingId && !state.editingCommentId) render();
   }catch(err){ /* keep what we have */ }
 }
 
@@ -1739,6 +1745,23 @@ async function sendComment(entryId){
     (state.comments[entryId] || (state.comments[entryId] = [])).push(row);
     state.commentingId = null;
     state.commentDraft = '';
+    render();
+  }catch(err){ flashToast('Το σχόλιο δεν αποθηκεύτηκε — δοκίμασε ξανά.'); }
+}
+
+async function saveCommentEdit(entryId, commentId){
+  const ta = document.getElementById('comment-edit-input');
+  const text = ((ta && ta.value) || state.editCommentDraft || '').trim();
+  if(!text){ flashToast('Το σχόλιο δεν μπορεί να είναι κενό.'); return; }
+  try{
+    const res = await fetch('/api/entries/' + encodeURIComponent(entryId) + '/comments/' + encodeURIComponent(commentId), {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text})});
+    if(res.status === 403){ flashToast('Μπορεί να επεξεργαστεί το σχόλιο μόνο όποιος το έγραψε.'); return; }
+    if(!res.ok) throw new Error('save failed');
+    const row = await res.json();
+    const list = state.comments[entryId] || [];
+    const i = list.findIndex(c => c.id === commentId);
+    if(i >= 0) list[i] = row;
+    state.editingCommentId = null; state.editingCommentEntryId = null; state.editCommentDraft = '';
     render();
   }catch(err){ flashToast('Το σχόλιο δεν αποθηκεύτηκε — δοκίμασε ξανά.'); }
 }
@@ -1761,7 +1784,11 @@ function renderComments(e){
   const me = (CURRENT_USER.email || '').toLowerCase();
   const bubbles = list.map(c => {
     const mine = me && (c.byEmail || '').toLowerCase() === me;
-    return `<div class="chat-msg ${mine ? 'mine' : ''}">${esc(c.text)}<div class="chat-meta">${esc(c.byEmail ? creatorLabel(c.byEmail) : '')} · ${esc(formatDateTime(c.at))}<button data-action="comment-delete" data-id="${e.id}" data-cid="${c.id}" title="Διαγραφή σχολίου">✕</button></div></div>`;
+    if(state.editingCommentId === c.id){
+      return `<div class="chat-compose"><textarea id="comment-edit-input">${esc(state.editCommentDraft)}</textarea>
+      <div style="display:flex; flex-direction:column; gap:6px;"><button class="btn btn-sm btn-primary" data-action="comment-edit-save" data-id="${e.id}" data-cid="${c.id}">Αποθήκευση</button><button class="btn btn-sm btn-quiet" data-action="comment-edit-cancel">Άκυρο</button></div></div>`;
+    }
+    return `<div class="chat-msg ${mine ? 'mine' : ''}">${esc(c.text)}<div class="chat-meta">${esc(c.byEmail ? creatorLabel(c.byEmail) : '')} · ${esc(formatDateTime(c.at))}${c.editedAt ? ' · επεξεργάστηκε' : ''}${mine ? `<button data-action="comment-edit" data-id="${e.id}" data-cid="${c.id}" title="Επεξεργασία σχολίου">Επεξεργασία</button>` : ''}<button data-action="comment-delete" data-id="${e.id}" data-cid="${c.id}" title="Διαγραφή σχολίου">✕</button></div></div>`;
   }).join('');
   const composer = composing ? `<div class="chat-compose"><textarea id="comment-input" placeholder="Γράψτε ένα σχόλιο για το αίτημα…">${esc(state.commentDraft)}</textarea>
       <div style="display:flex; flex-direction:column; gap:6px;"><button class="btn btn-sm btn-primary" data-action="comment-send" data-id="${e.id}">Αποστολή</button><button class="btn btn-sm btn-quiet" data-action="comment-cancel">Άκυρο</button></div></div>` : '';
@@ -2810,15 +2837,22 @@ async function bulkListed(){
   showToast(results.every(Boolean) ? (add ? 'Προστέθηκαν σε λίστα.' : 'Αφαιρέθηκαν από τη λίστα.') : 'Κάποιες αλλαγές δεν αποθηκεύτηκαν — δοκίμασε ξανά.');
 }
 
+// Entries that are already added to a list (waiting to be sent) have their own section, like the completed ones.
+function listedInScope(scopeId){
+  return scopeEntries(scopeId)
+    .filter(({e}) => isListed(e))
+    .sort((a,b)=> (b.e.listedDate||'').localeCompare(a.e.listedDate||''));
+}
+
 function pendingInScope(scopeId){
   return scopeEntries(scopeId)
-    .filter(({e}) => e.status==='pending' || e.status==='partial')
+    .filter(({e}) => (e.status==='pending' || e.status==='partial') && !isListed(e))
     .sort((a,b)=> cmpPriorityEntries(a.e, b.e));
 }
 
 function getPendingSorted(scopeId){
   if(scopeId === MEMBERSHIP_BUCKET){
-    return (state.entries[scopeId]||[]).filter(e=>e.status==='pending' || e.status==='partial').sort(cmpPriorityEntries);
+    return (state.entries[scopeId]||[]).filter(e=>(e.status==='pending' || e.status==='partial') && !isListed(e)).sort(cmpPriorityEntries);
   }
   return pendingInScope(scopeId).map(x => x.e);
 }
@@ -2867,7 +2901,7 @@ function renderSearchResult(e, proj, priority){
         <div class="entry-meta">${[e.supplyNumber ? `Παροχή ${esc(e.supplyNumber)}` : '', e.afm ? `ΑΦΜ ${esc(e.afm)}` : '', (e.type !== 'membership' && changeTypesLabel(e)) ? `Είδος: ${esc(changeTypesLabel(e))}` : '', (e.type === 'membership' && supplyTypeLabel(e)) ? `Είδος παροχής: ${esc(supplyTypeLabel(e))}` : '', e.contactInfo ? esc(e.contactInfo) : '', e.createdByEmail ? `καταχωρήθηκε από ${esc(creatorLabel(e.createdByEmail))}` : ''].filter(Boolean).join(' · ')}</div>
         <div style="margin:4px 0 6px;">
           <span class="badge-partial" style="color:${cw.dark}; background:${cw.soft}; border-color:${cw.c};">${esc(proj.name)}</span>
-          <span class="badge-partial" style="margin-left:4px;">${STATUS_LABEL[e.status]}</span>
+          <span class="badge-partial" style="margin-left:4px;">${STATUS_LABEL[e.status]}${isListed(e) ? ' · σε λίστα ' + esc(toDisplayDate(e.listedDate)) : ''}</span>
         </div>
         <div class="entry-desc">${esc(e.description)}</div>
         ${renderAttachmentLink(e)}
@@ -3875,11 +3909,11 @@ function creatorOptions(){
 
 function renderViewFilters(searchLabel){
   return `
+    <div class="field" style="margin-bottom:14px;">
+      <label for="in-view-search">${searchLabel}</label>
+      <input type="text" id="in-view-search" placeholder="όνομα, ΑΦΜ, αριθμός παροχής ή αναφοράς" value="${esc(state.viewSearchQuery)}" autocomplete="off" style="width:100%; font-size:17px; padding:13px 16px;">
+    </div>
     <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-end; margin-bottom:20px;">
-      <div class="field" style="max-width:340px; margin-bottom:0; flex:1;">
-        <label for="in-view-search">${searchLabel}</label>
-        <input type="text" id="in-view-search" placeholder="όνομα, ΑΦΜ, αριθμός παροχής ή αναφοράς" value="${esc(state.viewSearchQuery)}" autocomplete="off">
-      </div>
       <div class="field" style="margin-bottom:0;">
         <label for="in-view-date-from">Από ημερομηνία</label>
         <input type="date" id="in-view-date-from" value="${esc(state.viewDateFrom)}">
@@ -3981,7 +4015,7 @@ function membershipEntryMatchesFilters(e){
 // otherwise the whole innerHTML rebuild would collapse it shut and hide
 // whatever the user is in the middle of.
 function hasActiveModalIn(list){
-  const activeIds = [state.deletingId, state.permanentDeleteId, state.editingEntryId, state.editingPartialId, state.membershipCompleteId, state.commentingId].filter(Boolean);
+  const activeIds = [state.deletingId, state.permanentDeleteId, state.editingEntryId, state.editingPartialId, state.membershipCompleteId, state.commentingId, state.editingCommentEntryId].filter(Boolean);
   if(!activeIds.length) return false;
   return list.some(item => activeIds.includes((item.e || item).id));
 }
@@ -4031,6 +4065,15 @@ function renderDeadlineBar(){
   return `<div class="deadline-bar ${cls}"><span>Προθεσμία αλλαγών: <strong>20/${cutoff.getMonth() + 1}</strong> · ${when}</span><span>Ισχύουν από ${m1} (αν σταλούν αργότερα, από ${m2})</span><span><strong>${open}</strong> εκκρεμ${open === 1 ? 'ής' : 'είς'} αλλαγ${open === 1 ? 'ή' : 'ές'}${listed ? ` · <strong>${listed}</strong> σε λίστα` : ''}</span></div>`;
 }
 
+// Collapsible section for requests already added to a list (not yet sent).
+function listedSection(rows, html, target, hasFilter){
+  const open = state.listedOpen || (hasFilter && rows.length) || hasActiveModalIn(rows);
+  return `<details class="completed-wrap listed-wrap" style="margin-bottom:10px;" ${open ? 'open' : ''}>
+        <summary>📋 Προστέθηκαν σε λίστα, δεν έχουν σταλεί (${rows.length}) <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="${target}" style="margin-left:10px;">⬇ Excel</button></summary>
+        <div class="completed-body">${html}</div>
+      </details>`;
+}
+
 function renderView(){
   const isAll = state.currentProject === ALL_ID || state.currentProject === EVERY_ID;
   const isEvery = state.currentProject === EVERY_ID;
@@ -4069,6 +4112,8 @@ function renderView(){
       const scoped = scopeEntries(state.currentProject);
       const combinedDone = scoped.filter(({e}) => e.status==='done' && matches(e));
       const combinedDeleted = scoped.filter(({e}) => e.status==='deleted' && matches(e));
+      const combinedListedAll = listedInScope(state.currentProject);
+      const combinedListed = combinedListedAll.filter(({e}) => matches(e));
       combinedDone.sort((a,b)=> (b.e.completedDate||'').localeCompare(a.e.completedDate||''));
       combinedDeleted.sort((a,b)=> (b.e.deletedDate||'').localeCompare(a.e.deletedDate||''));
 
@@ -4083,6 +4128,10 @@ function renderView(){
         ? combinedDone.map(({e, projectId}) => renderEntry(e, projectId, null, {showProject:true})).join('')
         : (hasFilter ? `<div class="empty-state">Καμία ολοκληρωμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία ολοκληρωμένη αλλαγή ακόμη.</div>`);
 
+      const listedHtml = combinedListed.length
+        ? combinedListed.map(({e, projectId}) => renderEntry(e, projectId, null, {showProject:true})).join('')
+        : `<div class="empty-state">${hasFilter ? 'Κανένα αίτημα σε λίστα δεν ταιριάζει με τα φίλτρα.' : 'Κανένα αίτημα δεν έχει μπει σε λίστα.'}</div>`;
+
       const deletedHtml = combinedDeleted.length
         ? combinedDeleted.map(({e, projectId}) => renderEntry(e, projectId, null, {showProject:true})).join('')
         : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αλλαγή.</div>`);
@@ -4090,7 +4139,7 @@ function renderView(){
       mainHtml = `
         ${renderDeadlineBar()}
         <div class="project-title">${checkTab ? esc(checkTab.name) : SCOPE_NAMES[state.currentProject]}</div>
-        <div class="project-sub">${combinedPending.length} εκκρεμότητ${combinedPending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''} · ${combinedDone.length} ολοκληρωμέν${combinedDone.length===1?'η':'ες'}${combinedDeleted.length ? ` · ${combinedDeleted.length} διαγραμμέν${combinedDeleted.length===1?'η':'ες'}` : ''}</div>
+        <div class="project-sub">${combinedPending.length} εκκρεμότητ${combinedPending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''}${combinedListedAll.length ? ` · ${combinedListedAll.length} σε λίστα` : ''} · ${combinedDone.length} ολοκληρωμέν${combinedDone.length===1?'η':'ες'}${combinedDeleted.length ? ` · ${combinedDeleted.length} διαγραμμέν${combinedDeleted.length===1?'η':'ες'}` : ''}</div>
 
         ${renderViewFilters(checkTab ? 'Αναζήτηση σε αυτή την καρτέλα' : (isEvery ? 'Αναζήτηση σε όλες τις καρτέλες' : 'Αναζήτηση σε όλα τα έργα'))}
 
@@ -4110,6 +4159,8 @@ function renderView(){
           </div>
           ${pendingHtml}
         </section>
+
+        ${listedSection(combinedListed, listedHtml, 'all-listed', hasFilter)}
 
         <details class="completed-wrap" style="margin-bottom:10px;" ${(hasFilter && combinedDone.length) || hasActiveModalIn(combinedDone) ? 'open' : ''}>
           <summary>Ολοκληρωμένες (${combinedDone.length}) <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="all-done" style="margin-left:10px;">⬇ Excel</button></summary>
@@ -4143,6 +4194,8 @@ function renderView(){
 
     const inProject = scopeEntries(state.currentProject).map(x => x.e);
     const done = inProject.filter(e=>e.status==='done' && matches(e)).sort((a,b)=> (b.completedDate||'').localeCompare(a.completedDate||''));
+    const listedAll = inProject.filter(e => isListed(e)).sort((a,b)=> (b.listedDate||'').localeCompare(a.listedDate||''));
+    const listedRows = listedAll.filter(e => matches(e));
     const deleted = inProject.filter(e=>e.status==='deleted' && matches(e)).sort((a,b)=> (b.deletedDate||'').localeCompare(a.deletedDate||''));
 
     const pendingHtml = displayList.length
@@ -4156,6 +4209,10 @@ function renderView(){
       ? done.map(e => renderEntry(e, state.currentProject)).join('')
       : (hasFilter ? `<div class="empty-state">Καμία ολοκληρωμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία ολοκληρωμένη αλλαγή ακόμη.</div>`);
 
+    const listedHtml = listedRows.length
+      ? listedRows.map(e => renderEntry(e, state.currentProject)).join('')
+      : `<div class="empty-state">${hasFilter ? 'Κανένα αίτημα σε λίστα δεν ταιριάζει με τα φίλτρα.' : 'Κανένα αίτημα δεν έχει μπει σε λίστα.'}</div>`;
+
     const deletedHtml = deleted.length
       ? deleted.map(e => renderEntry(e, state.currentProject)).join('')
       : (hasFilter ? `<div class="empty-state">Καμία διαγραμμένη δεν ταιριάζει με τα φίλτρα.</div>` : `<div class="empty-state">Καμία διαγραμμένη αλλαγή.</div>`);
@@ -4163,7 +4220,7 @@ function renderView(){
     mainHtml = `
       ${renderDeadlineBar()}
       <div class="project-title">${esc(proj.name)}</div>
-      <div class="project-sub">${pending.length} εκκρεμότητ${pending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''} · ${done.length} ολοκληρωμέν${done.length===1?'η':'ες'}${deleted.length ? ` · ${deleted.length} διαγραμμέν${deleted.length===1?'η':'ες'}` : ''}</div>
+      <div class="project-sub">${pending.length} εκκρεμότητ${pending.length===1?'α':'ες'}${partialCount?` · ${partialCount} μερικ${partialCount===1?'ή':'ές'}`:''}${listedAll.length ? ` · ${listedAll.length} σε λίστα` : ''} · ${done.length} ολοκληρωμέν${done.length===1?'η':'ες'}${deleted.length ? ` · ${deleted.length} διαγραμμέν${deleted.length===1?'η':'ες'}` : ''}</div>
 
       ${renderViewFilters('Αναζήτηση σε αυτό το έργο')}
 
@@ -4183,6 +4240,8 @@ function renderView(){
         </div>
         ${pendingHtml}
       </section>
+
+      ${listedSection(listedRows, listedHtml, 'listed', hasFilter)}
 
       <details class="completed-wrap" style="margin-bottom:10px;" ${(hasFilter && done.length) || hasActiveModalIn(done) ? 'open' : ''}>
         <summary>Ολοκληρωμένες (${done.length}) <button class="btn btn-sm btn-quiet" data-action="export-xlsx" data-target="done" style="margin-left:10px;">⬇ Excel</button></summary>
@@ -4336,6 +4395,12 @@ function render(){
   renderBulkBar();
 }
 
+// Remember whether the "Σε λίστα" section was opened/closed by hand, so redraws don't fold it back.
+document.addEventListener('click', (ev)=>{
+  const sm = ev.target.closest && ev.target.closest('.listed-wrap > summary');
+  if(sm && !ev.target.closest('button')) state.listedOpen = !sm.parentElement.open;
+});
+
 document.addEventListener('click', async (ev)=>{
   const btn = ev.target.closest('[data-action]');
   if(btn){
@@ -4349,8 +4414,8 @@ document.addEventListener('click', async (ev)=>{
     if(action==='download-receipt'){ downloadReceipt(id, pid); return; }
     if(action==='history-toggle'){ toggleHistory(id); return; }
     if(action==='entry-expand'){
-      const wasOpen = !!state.expanded[id] || state.commentingId === id;
-      if(wasOpen){ delete state.expanded[id]; if(state.commentingId === id){ state.commentingId = null; state.commentDraft = ''; } }
+      const wasOpen = !!state.expanded[id] || state.commentingId === id || state.editingCommentEntryId === id;
+      if(wasOpen){ delete state.expanded[id]; if(state.commentingId === id){ state.commentingId = null; state.commentDraft = ''; } if(state.editingCommentEntryId === id){ state.editingCommentId = null; state.editingCommentEntryId = null; state.editCommentDraft = ''; } }
       else state.expanded[id] = true;
       render();
       return;
@@ -4359,6 +4424,17 @@ document.addEventListener('click', async (ev)=>{
     if(action==='comment-cancel'){ state.commentingId = null; state.commentDraft = ''; render(); return; }
     if(action==='comment-send'){ sendComment(id); return; }
     if(action==='comment-delete'){ deleteComment(id, btn.dataset.cid); return; }
+    if(action==='comment-edit'){
+      const c = (state.comments[id] || []).find(x => x.id === btn.dataset.cid);
+      if(!c) return;
+      state.editingCommentId = c.id; state.editingCommentEntryId = id; state.editCommentDraft = c.text; state.expanded[id] = true;
+      render();
+      const ta = document.getElementById('comment-edit-input');
+      if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+      return;
+    }
+    if(action==='comment-edit-cancel'){ state.editingCommentId = null; state.editingCommentEntryId = null; state.editCommentDraft = ''; render(); return; }
+    if(action==='comment-edit-save'){ saveCommentEdit(id, btn.dataset.cid); return; }
     if(action==='toggle-ready'){
       const found = findEntryAnywhere(id);
       if(found){ found.e.isReady = !found.e.isReady; render(); patchEntry(id, {isReady: found.e.isReady}).then(ok => { if(!ok) showToast('Η αποθήκευση απέτυχε — δοκίμασε ξανά.'); }); }
@@ -4807,6 +4883,7 @@ document.addEventListener('input', (ev)=>{
     if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
   }
   if(ev.target.id === 'comment-input'){ state.commentDraft = ev.target.value; }
+  if(ev.target.id === 'comment-edit-input'){ state.editCommentDraft = ev.target.value; }
   if(ev.target.id === 'in-contacts-search'){
     state.contactsSearchQuery = ev.target.value;
     render();
@@ -5185,7 +5262,7 @@ function refreshAllData(){
 setInterval(()=>{
   if(document.hidden) return;
   if(state.page === 'home') return;
-  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId || state.editingMemberId || state.addingMember || state.commentingId) return;
+  if(state.editingEntryId || state.editingPartialId || state.deletingId || state.membershipCompleteId || state.editingPartialNoteId || state.deletingPartialNoteId || state.editingMemberId || state.addingMember || state.commentingId || state.editingCommentId) return;
   refreshAllData();
 }, 10000);
 // coming back to the tab: catch up immediately instead of waiting for the next tick

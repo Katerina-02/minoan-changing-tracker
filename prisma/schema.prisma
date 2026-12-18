@@ -110,6 +110,7 @@ model EntryComment {
   at      DateTime @default(now())
   byEmail String?
   text    String
+  editedAt DateTime?
 
   @@index([entryId])
 }
