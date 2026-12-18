@@ -1632,6 +1632,7 @@ function rowToEntry(row){
     status: row.status,
     partialNotes: row.partialNotes || [],
     completedDate: normDate(row.completedDate),
+    listedDate: normDate(row.listedDate),
     deletedDate: normDate(row.deletedDate),
     deleteReason: row.deleteReason || null,
     attachments: Array.isArray(row.attachments) ? row.attachments : [],
